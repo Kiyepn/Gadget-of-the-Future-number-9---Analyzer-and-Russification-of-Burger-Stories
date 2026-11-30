@@ -358,7 +358,28 @@ def _extract_content(data) -> str:
         content = "".join(
             str(part.get("text", "")) for part in content if isinstance(part, dict)
         )
-    return str(content or "").strip()
+    finish_reason = choice.get("finish_reason")
+    return str(content or "").strip(), (
+        finish_reason if isinstance(finish_reason, str) else None
+    )
+
+
+def _completion_tokens(data, content: str) -> int:
+    """Сколько токенов сгенерировано: usage.completion_tokens или оценка.
+
+    Нужно только для метрики ``tok/s`` в журнале: по ней видно, «модель
+    залипла» или просто был длинный ответ.
+    """
+    if isinstance(data, dict):
+        usage = data.get("usage")
+        if isinstance(usage, dict):
+            tokens = usage.get("completion_tokens")
+            if isinstance(tokens, (int, float)) and tokens > 0:
+                return int(tokens)
+    if not content:
+        return 0
+    # Грубая оценка, если сервер не прислал usage (≈4 символа на токен).
+    return max(1, len(content) // 4)
 
 
 # --------------------------------------------------------------------------- #
@@ -377,6 +398,8 @@ class OpenAICompatibleProvider:
         self.timeout = timeout
         #: Явный порог ожидания для 429; None — брать из config.py.
         self.retry_wait_limit = retry_wait_limit
+        #: Заполняется после каждого запроса: "stop", "length" или None.
+        self.last_finish_reason = None
         self.session = requests.Session()
         self.session.headers.update(self._build_headers())
 
@@ -451,8 +474,15 @@ class OpenAICompatibleProvider:
         top_p: float | None = None,
         presence_penalty: float | None = None,
         timeout: float | None = None,
+        enqueued_at: float | None = None,
     ) -> str:
         """Отправляет один запрос ``/chat/completions`` и возвращает текст ответа.
+
+        ``enqueued_at`` — момент (``time.perf_counter()``), когда запрос был
+        поставлен в очередь приложением. По нему считается ``queue_wait``:
+        сколько времени прошло от постановки до старта HTTP-запроса (сборка
+        промпта, веб-поиск, ожидание простоя). Это отделяет нашу задержку от
+        времени генерации модели (``gen_time``).
 
         Ошибки не превращаются в строки: вызывающий код получает исключение и сам
         решает, что показать пользователю (перевод) или что просто пропустить
@@ -466,16 +496,25 @@ class OpenAICompatibleProvider:
         prompt_chars = len(prompt or "") + len(system_prompt or "")
 
         retried = False
+        queue_wait = 0.0
+        request_started = None
         while True:
-            started = time.perf_counter()
+            attempt_started = time.perf_counter()
+            if request_started is None:
+                request_started = attempt_started
+                if enqueued_at is not None:
+                    queue_wait = max(0.0, attempt_started - enqueued_at)
             try:
                 response = self.session.post(
                     url, json=payload, timeout=request_timeout
                 )
             except requests.Timeout:
                 log.error(
-                    "[%s] Timeout after %ss — модель не ответила вовремя",
+                    "[%s] Timeout after %ss — модель не ответила вовремя "
+                    "(queue_wait=%.2fs, timeout=%gs)",
                     self.name,
+                    request_timeout,
+                    queue_wait,
                     request_timeout,
                 )
                 raise
@@ -483,7 +522,8 @@ class OpenAICompatibleProvider:
                 log.error("[%s] Network error: %s", self.name, exc)
                 raise
 
-            elapsed = time.perf_counter() - started
+            # Для повтора после 429 это время включает и ожидание повтора.
+            elapsed = time.perf_counter() - request_started
 
             if response.status_code == 429:
                 retry_after = parse_retry_after(response.headers.get("Retry-After"))
@@ -558,12 +598,26 @@ class OpenAICompatibleProvider:
                 log.error("[%s] Некорректный JSON в ответе: %s", self.name, exc)
                 raise ProviderError("Некорректный JSON в ответе API") from exc
 
-            content = _extract_content(data)
+            content, finish_reason = _extract_content(data)
+            self.last_finish_reason = finish_reason
+            # queue_wait — наша задержка до старта запроса (сборка промпта,
+            # веб-поиск, ожидание простоя). «chars in X.XXs» — это gen_time,
+            # время генерации модели. finish — почему модель остановилась
+            # (stop / length), tok/s — реальная скорость генерации: по ним
+            # видно, «модель залипла» или просто ответ был длинный.
+            out_tokens = _completion_tokens(data, content)
+            tokens_per_second = out_tokens / elapsed if elapsed > 0 else 0.0
             log.info(
-                "[%s] %d → %d chars in %.2fs",
+                "[%s] %d → %d chars in %.2fs queue_wait=%.2fs timeout=%gs "
+                "finish=%s tok/s=%.1f model=%s",
                 self.name,
                 prompt_chars,
                 len(content),
                 elapsed,
+                queue_wait,
+                request_timeout,
+                finish_reason or "-",
+                tokens_per_second,
+                self.config.model,
             )
             return content

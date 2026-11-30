@@ -72,7 +72,19 @@ def format_glossary_for_prompt():
     return context
 
 def _unknown_terms_from_model(text):
-    """Спрашивает локальную модель, какие слова ей неизвестны (JSON-массив)."""
+    """Спрашивает модель, какие слова ей неизвестны (JSON-массив).
+
+    Необязательный шаг: включается через config.USE_MODEL_UNKNOWN_CHECK.
+    Таймаут короткий — это подсказка, а не то, ради чего стоит ждать кадр.
+    Имеет смысл только для локальной Ollama: у DeepSeek «неизвестных слов» в
+    этом смысле нет, а запрос стоит денег.
+    """
+    try:
+        if _selected_provider_name() != "ollama":
+            return []
+    except Exception:
+        return []
+
     prompt = (
         "You are a translation engine for English visual novels. "
         "Read the OCR text below. List ONLY the words, names or terms that you do NOT "
@@ -82,16 +94,13 @@ def _unknown_terms_from_model(text):
         "If you understand every word, output an empty array: []\n\n"
         "Text:\n\"" + text + "\""
     )
+    timeout = float(getattr(config, "UNKNOWN_CHECK_TIMEOUT", 10) or 10)
     try:
-        # Раньше это был прямой запрос в нативный /api/generate. Теперь — общий
-        # провайдер: тот же OpenAI-совместимый endpoint, что и у перевода.
-        # Модель берём из config.MODEL_NAME, как раньше: настройки здесь
-        # читать незачем (этот помощник вызывается на каждом кадре).
         with make_provider(
-            "ollama", {"ollama_model": config.MODEL_NAME}, timeout=45
+            "ollama", {"ollama_model": config.MODEL_NAME}, timeout=timeout
         ) as provider:
             raw = provider.generate(
-                prompt, max_tokens=120, temperature=0.0, timeout=45
+                prompt, max_tokens=60, temperature=0.0, timeout=timeout
             ).strip()
     except Exception:
         return []
@@ -108,14 +117,23 @@ def _unknown_terms_from_model(text):
 
 
 def _get_web_context(text):
-    """Ищет в DuckDuckGo слова, неизвестные локальной нейронке, и возвращает контекст."""
+    """Ищет в DuckDuckGo неизвестные термины и возвращает контекст.
+
+    Кандидаты берутся из эвристики (заглавные в середине фразы). Модель
+    спрашиваем только если это явно включено (USE_MODEL_UNKNOWN_CHECK) И
+    эвристика уже нашла кандидатов — иначе мы платили бы 10–30 с за пустой
+    ответ на каждой реплике.
+    """
     if not config.ENABLE_WEB_SEARCH:
         return ""
 
     glossary = load_glossary()
-    terms = web_search.extract_candidate_terms(text)
+    limit = int(getattr(config, "MAX_SEARCH_TERMS", 2) or 2)
+    terms = web_search.extract_candidate_terms(text, limit=limit)
 
     if config.USE_MODEL_UNKNOWN_CHECK:
+        # Флаг включают ради жаргона в нижнем регистре — эвристика такое не
+        # найдёт, поэтому при включённом флаге модель спрашиваем всегда.
         terms += _unknown_terms_from_model(text)
 
     # Дедипликация с сохранением порядка
@@ -130,8 +148,21 @@ def _get_web_context(text):
     if not unique:
         return ""
 
-    unique = unique[:config.MAX_SEARCH_TERMS]
-    context_map, newly = web_search.lookup_terms(unique, known=glossary, timeout=config.SEARCH_TIMEOUT)
+    unique = unique[:limit]
+    context_map, newly, stats = web_search.lookup_terms(
+        unique,
+        known=glossary,
+        timeout=config.SEARCH_TIMEOUT,
+        budget_seconds=getattr(config, "WEB_BUDGET_SECONDS", 3),
+        request_timeout_max=getattr(config, "WEB_REQUEST_TIMEOUT_MAX", 2),
+        min_request_seconds=getattr(config, "WEB_MIN_REQUEST_SECONDS", 0.5),
+    )
+    log.info(
+        "[Веб-поиск] веб: %d/%d кандидатов за %.1f с",
+        stats["searched"],
+        len(unique),
+        stats["elapsed"],
+    )
     if newly:
         log.info(f"[Веб-поиск] Найдено в интернете: {', '.join(newly)}")
     return web_search.format_context(context_map)
@@ -167,23 +198,37 @@ def speaker_from_text(text):
 
 
 def _format_speaker_card(name, card):
-    """Блок «карточка говорящего» для промпта перевода."""
+    """Блок «карточка говорящего» для промпта перевода.
+
+    Манера речи попадает в промпт только если она есть в карточке: с 1.6.1
+    фоновый лор её не запрашивает, и писать модели «манера не указана» незачем.
+    """
     card = normalize_character_card(card)
     address_label = "ты" if card["address"] == "ty" else "вы"
-    manner = card.get("manner") or "не указана"
-    return (
-        "SPEAKER CARD (обязательно учитывай при переводе):\n"
-        f"- Говорящий: {name or 'неизвестен'}\n"
-        f"- Пол: {card['gender']}\n"
-        f"- Обращение к собеседнику: {address_label} ({card['address']})\n"
-        f"- Манера речи: {manner}\n"
-        "Правила карточки:\n"
-        "1. Строго используй род из карточки (male — «он сказал», female — «она сказала»).\n"
-        "2. Строго используй обращение: ty — «ты», vy — «вы».\n"
-        "3. Учитывай манеру речи при выборе слов и интонации.\n"
-        "4. Если пол unknown — не выдумывай род: по возможности избегай форм "
-        "прошедшего времени, требующих рода."
+    manner = card.get("manner") or ""
+
+    lines = [
+        "SPEAKER CARD (обязательно учитывай при переводе):",
+        f"- Говорящий: {name or 'неизвестен'}",
+        f"- Пол: {card['gender']}",
+        f"- Обращение к собеседнику: {address_label} ({card['address']})",
+    ]
+    if manner:
+        lines.append(f"- Манера речи: {manner}")
+
+    rules = [
+        "1. Строго используй род из карточки (male — «он сказал», female — «она сказала»).",
+        "2. Строго используй обращение: ty — «ты», vy — «вы».",
+    ]
+    if manner:
+        rules.append("3. Учитывай манеру речи при выборе слов и интонации.")
+    rules.append(
+        f"{len(rules) + 1}. Если пол unknown — не выдумывай род: по возможности "
+        "избегай форм прошедшего времени, требующих рода."
     )
+    lines.append("Правила карточки:")
+    lines.extend(rules)
+    return "\n".join(lines)
 
 
 def _build_translation_prompt(text):
@@ -245,6 +290,86 @@ def _translation_options():
     }
 
 
+def translation_timeout(text):
+    """Таймаут перевода по длине текста (см. константы в config.py).
+
+    Формула: BASE + длина/STEP_CHARS * STEP_SECONDS, но не меньше FLOOR
+    (запас на холодный запуск модели) и не больше MAX.
+    """
+    length = len(str(text or ""))
+    base = float(getattr(config, "TRANSLATION_TIMEOUT_BASE", 45) or 45)
+    floor = float(getattr(config, "TRANSLATION_TIMEOUT_FLOOR", 60) or 60)
+    cap = float(getattr(config, "TRANSLATION_TIMEOUT_MAX", 180) or 180)
+    step_chars = int(getattr(config, "TRANSLATION_TIMEOUT_STEP_CHARS", 500) or 500)
+    step_seconds = float(getattr(config, "TRANSLATION_TIMEOUT_STEP_SECONDS", 10) or 10)
+
+    calculated = base + (length // max(step_chars, 1)) * step_seconds
+    return int(min(cap, max(floor, calculated)))
+
+
+# --- приоритет перевода над фоновыми запросами ----------------------------- #
+# Ollama обрабатывает запросы последовательно, поэтому фоновый лор, начатый во
+# время активного скриншотирования, заставляет следующий перевод ждать. Лор
+# стартует только после LORE_IDLE_SECONDS простоя без новых кадров.
+_ACTIVITY_LOCK = threading.Lock()
+_LAST_ACTIVITY = 0.0
+#: Сколько переводов сейчас в работе. Пока счётчик > 0, лор ждёт: иначе после
+#: долгого кадра отметка «последней активности» врёт и лор бьёт прямо в Ollama.
+_INFLIGHT_TRANSLATIONS = 0
+
+
+def note_activity():
+    """Отмечает, что пришёл кадр перевода (перевод всегда важнее лора)."""
+    global _LAST_ACTIVITY
+    with _ACTIVITY_LOCK:
+        _LAST_ACTIVITY = time.monotonic()
+
+
+def _begin_translation():
+    """Кадр принят в работу: отмечаем активность и занимаем слот перевода."""
+    global _LAST_ACTIVITY, _INFLIGHT_TRANSLATIONS
+    with _ACTIVITY_LOCK:
+        _LAST_ACTIVITY = time.monotonic()
+        _INFLIGHT_TRANSLATIONS += 1
+
+
+def _end_translation():
+    """Кадр завершён (в т.ч. с ошибкой): слот свободен, отсчёт простоя с нуля."""
+    global _LAST_ACTIVITY, _INFLIGHT_TRANSLATIONS
+    with _ACTIVITY_LOCK:
+        _INFLIGHT_TRANSLATIONS = max(0, _INFLIGHT_TRANSLATIONS - 1)
+        _LAST_ACTIVITY = time.monotonic()
+
+
+def _seconds_since_activity():
+    with _ACTIVITY_LOCK:
+        last = _LAST_ACTIVITY
+        inflight = _INFLIGHT_TRANSLATIONS
+    if inflight > 0:
+        return 0.0
+    if not last:
+        return float("inf")
+    return time.monotonic() - last
+
+
+def _wait_for_idle(poll=0.05, max_wait=None):
+    """Ждёт паузу в кадрах. Возвращает, сколько секунд прождали.
+
+    ``max_wait`` ограничивает ожидание: если кадры идут без пауз, лор не должен
+    ждать вечно — по истечении срока он запускается принудительно.
+    """
+    idle_seconds = float(getattr(config, "LORE_IDLE_SECONDS", 1.0) or 0.0)
+    started = time.monotonic()
+    while True:
+        waited = _seconds_since_activity()
+        if waited >= idle_seconds:
+            return time.monotonic() - started
+        elapsed = time.monotonic() - started
+        if max_wait is not None and elapsed >= float(max_wait):
+            return elapsed
+        time.sleep(min(max(poll, 0.01), max(idle_seconds - waited, 0.01)))
+
+
 def translate(text, provider=None, settings=None, system_prompt=None):
     """Единая точка входа перевода — для Ollama, DeepSeek и любого нового провайдера.
 
@@ -256,6 +381,10 @@ def translate(text, provider=None, settings=None, system_prompt=None):
     Если ``provider`` не передан, он строится по настройкам. Это сохраняет
     прежний вызов ``translate(text)`` и удобно для тестов.
     """
+    enqueued_at = time.perf_counter()
+    # Кадр пришёл: фоновый лор не должен занимать модель, пока идёт перевод.
+    _begin_translation()
+
     owns_provider = provider is None
     if provider is None:
         if settings is None:
@@ -280,7 +409,11 @@ def translate(text, provider=None, settings=None, system_prompt=None):
         label = provider.label
         try:
             result = provider.generate(
-                user, system_prompt=system, **_translation_options()
+                user,
+                system_prompt=system,
+                timeout=translation_timeout(text),
+                enqueued_at=enqueued_at,
+                **_translation_options(),
             )
         except RateLimitError:
             # Ровно то же сообщение, что было в 1.5.2.
@@ -306,6 +439,9 @@ def translate(text, provider=None, settings=None, system_prompt=None):
         save_memory(text, result)
         return result
     finally:
+        # Кадр завершён: слот перевода свободен, простой считается с этого
+        # момента (а не с начала долгого перевода).
+        _end_translation()
         # Провайдер, созданный здесь, закрываем: иначе на каждом кадре оставался
         # бы незакрытый requests.Session. Переданный снаружи провайдер живёт
         # дольше и закрывается своим владельцем.
@@ -331,6 +467,8 @@ _LEGACY_CONFIG_RE = re.compile(r"^[ \t]*ANALYZE_MODEL_NAME[ \t]*=.*(?:\r?\n)?", 
 #   каждый кадр, если лор так и не нашёлся).
 _LORE_INFLIGHT = set()
 _LORE_LAST_ATTEMPT = {}
+#: Короткий кулдаун для конкретного имени (когда ответ обрезан по длине).
+_LORE_RETRY_OVERRIDE = {}
 _LORE_LOCK = threading.Lock()
 _LORE_RETRY_SECONDS = 600.0
 
@@ -389,7 +527,8 @@ def _lore_should_skip(name):
             log.debug("[Лор] «%s» уже анализируется — новый запрос не нужен.", name)
             return True
         last = _LORE_LAST_ATTEMPT.get(name)
-        if last is not None and (now - last) < _LORE_RETRY_SECONDS:
+        retry_seconds = _LORE_RETRY_OVERRIDE.get(name, _LORE_RETRY_SECONDS)
+        if last is not None and (now - last) < retry_seconds:
             log.debug(
                 "[Лор] «%s» проверяли %.0f с назад — повторю позже.",
                 name,
@@ -404,10 +543,14 @@ def _lore_mark_inflight(name):
         _LORE_INFLIGHT.add(name)
 
 
-def _lore_release(name):
+def _lore_release(name, retry_seconds=None):
     with _LORE_LOCK:
         _LORE_INFLIGHT.discard(name)
         _LORE_LAST_ATTEMPT[name] = time.monotonic()
+        if retry_seconds is None:
+            _LORE_RETRY_OVERRIDE.pop(name, None)
+        else:
+            _LORE_RETRY_OVERRIDE[name] = float(retry_seconds)
 
 
 def _ollama_base_url():
@@ -499,12 +642,31 @@ _LORE_SYSTEM_PROMPT = (
     "Ты описываешь персонажей визуальных новелл. "
     "Отвечай только валидным JSON-объектом на русском языке."
 )
-_LORE_MAX_TOKENS = 120
+_LORE_MAX_TOKENS = 60
 _LORE_TEMPERATURE = 0.1
 
+#: Состояние последнего лор-запроса в ЭТОМ потоке: был ли ответ обрезан по
+#: длине (finish_reason=length). Нужно, чтобы обрезанный JSON не блокировал
+#: персонажа на 10 минут, а повторялся через короткий кулдаун.
+_LORE_CALL_STATE = threading.local()
 
-def _lore_completion(prompt, model_config, timeout=60):
+
+def _lore_max_tokens():
+    """Сколько токенов разрешать лору. Значение из config, иначе константа."""
+    value = getattr(config, "LORE_MAX_TOKENS", None)
+    if value is None:
+        return _LORE_MAX_TOKENS
+    try:
+        return max(1, int(value))
+    except (TypeError, ValueError):
+        return _LORE_MAX_TOKENS
+
+
+def _lore_completion(prompt, model_config, timeout=60, enqueued_at=None):
     """Запрос к выбранной модели через общий провайдер. Возвращает текст или None.
+
+    ``enqueued_at`` — момент постановки задачи, по нему в лог пойдёт
+    ``queue_wait`` (сколько лор ждал простоя и веб-поиска).
 
     None означает «провайдер недоступен/не настроен» — в этом случае лор
     остаётся пустым, а приложение продолжает работать. Ошибки транспорта
@@ -514,6 +676,7 @@ def _lore_completion(prompt, model_config, timeout=60):
     provider_name = (model_config or {}).get("provider") or "ollama"
     model = (model_config or {}).get("model") or config.MODEL_NAME
     api_key = (model_config or {}).get("api_key") or ""
+    _LORE_CALL_STATE.truncated = False
 
     if provider_name == "deepseek" and not api_key:
         log.warning("[Лор] Выбран DeepSeek, но API-ключ не задан — лор не будет сохранён.")
@@ -544,8 +707,14 @@ def _lore_completion(prompt, model_config, timeout=60):
         content = provider.generate(
             prompt,
             system_prompt=_LORE_SYSTEM_PROMPT,
-            max_tokens=_LORE_MAX_TOKENS,
+            max_tokens=_lore_max_tokens(),
             temperature=_LORE_TEMPERATURE,
+            enqueued_at=enqueued_at,
+        )
+        # Ответ мог упереться в лимит токенов — тогда JSON обрежется, и это
+        # не повод блокировать персонажа на 10 минут (см. background_analyze).
+        _LORE_CALL_STATE.truncated = (
+            getattr(provider, "last_finish_reason", None) == "length"
         )
     except RateLimitError as exc:
         # Старый формат строки сохранён; «сервер просит подождать N с» пишем
@@ -649,14 +818,14 @@ def _parse_lore_json(raw, expected_name=""):
 
 
 def _build_lore_prompt(name, text):
-    # Формулировка проверена на qwen2.5:3b: вариант с примером даёт описание,
-    # а строчка «answer {} if not a person» отсекает числа, кнопки и звуки.
+    # Фоновый запрос: без manner — он самый длинный и меньше всего влияет на
+    # перевод, а короткий ответ быстрее освобождает модель для кадра.
+    # Строчка «answer {} if not a person» отсекает числа, кнопки и звуки.
     return f'''The line below is spoken by the character "{name}" in a visual novel.
 Based only on this line, extract the following information about {name}:
 - gender: "male" | "female" | "unknown" (infer from context, default to "unknown")
 - pronouns: "he/him" | "she/her" | "they/them" (infer from gender)
 - address: "ty" | "vy" (how they address the listener: informal "ты" or formal "вы")
-- manner: ONE short phrase in RUSSIAN describing their speaking style
 - description: ONE short sentence in RUSSIAN describing their personality or role
 
 Reply with ONLY a JSON object in this exact format:
@@ -665,7 +834,6 @@ Reply with ONLY a JSON object in this exact format:
     "gender": "female",
     "pronouns": "she/her",
     "address": "ty",
-    "manner": "мягкая, меланхоличная",
     "description": "Хранительница маяка"
   }}
 }}
@@ -676,7 +844,12 @@ Line: "{text}"'''
 def background_analyze(name, text, model_config=None):
     """Ищет лор в DuckDuckGo; при неудаче — спрашивает модель перевода."""
     started = time.monotonic()
+    # queue_wait в логе провайдера = от этого момента до старта запроса
+    # (веб-поиск + ожидание простоя).
+    queued_at = time.perf_counter()
     config_used = dict(model_config or lore_model_config())
+    #: Короткий кулдаун, если ответ модели оказался обрезан по длине.
+    retry_after = None
 
     try:
         try:
@@ -703,10 +876,39 @@ def background_analyze(name, text, model_config=None):
             config_used.get("model"),
             config_used.get("provider"),
         )
-        raw = _lore_completion(_build_lore_prompt(name, text), config_used)
+        # Фон не должен занимать модель во время активного перевода: ждём
+        # паузу в кадрах. Если кадры идут непрерывно — не ждём вечно, а
+        # запускаемся принудительно по капу.
+        max_wait = float(getattr(config, "LORE_IDLE_MAX_WAIT", 60) or 60)
+        idle_wait = _wait_for_idle(max_wait=max_wait)
+        if idle_wait >= max_wait - 0.01:
+            log.info(
+                "[Лор] %s: простой не наступил за %.0f с — запускаю принудительно.",
+                name,
+                max_wait,
+            )
+        elif idle_wait >= 0.1:
+            log.info(
+                "[Лор] %s: ждал простоя %.2f с перед запросом к модели.",
+                name,
+                idle_wait,
+            )
+        raw = _lore_completion(
+            _build_lore_prompt(name, text), config_used, enqueued_at=queued_at
+        )
         total_elapsed = time.monotonic() - started
         parsed = _parse_character_cards(raw, expected_name=name)
         if not parsed:
+            truncated = bool(getattr(_LORE_CALL_STATE, "truncated", False))
+            if raw is not None and truncated:
+                retry_after = float(
+                    getattr(config, "LORE_TRUNCATED_RETRY_SECONDS", 30) or 30
+                )
+                log.info(
+                    "[Лор] %s: ответ модели обрезан по длине — повторю через %.0f с.",
+                    name,
+                    retry_after,
+                )
             log.info(
                 "[Лор] Модель %s не дала описания для «%s» — пропускаю (всего %.2f с).",
                 config_used.get("model"),
@@ -727,7 +929,7 @@ def background_analyze(name, text, model_config=None):
                 total_elapsed,
             )
     finally:
-        _lore_release(name)
+        _lore_release(name, retry_after)
 
 
 def analyze_character(text, settings=None):

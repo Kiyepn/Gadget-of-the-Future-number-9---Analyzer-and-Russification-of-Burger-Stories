@@ -303,11 +303,17 @@ class CharactersPromptFormatTests(unittest.TestCase):
 class LorePromptTests(unittest.TestCase):
     def test_prompt_asks_for_full_card(self):
         prompt = llm._build_lore_prompt("Alice", "Alice: hello")
-        for field in ("gender", "pronouns", "address", "manner", "description"):
+        for field in ("gender", "pronouns", "address", "description"):
             self.assertIn(f'"{field}"', prompt)
         self.assertIn('"Alice"', prompt)
         self.assertIn("Alice: hello", prompt)
         self.assertIn('Answer {} ONLY', prompt)
+
+    def test_prompt_does_not_ask_for_manner(self):
+        # В 1.6.1 manner убран из фонового запроса: он самый длинный и меньше
+        # всего влияет на перевод, а короткий ответ быстрее освобождает модель.
+        prompt = llm._build_lore_prompt("Alice", "Alice: hello")
+        self.assertNotIn("manner", prompt)
 
 
 class ParseCharacterCardsTests(unittest.TestCase):
@@ -441,7 +447,17 @@ class TranslationPromptCardTests(TempDataDirCase):
         self.assertIn("Говорящий: Zoe", user)
         self.assertIn("Пол: unknown", user)
         self.assertIn("Обращение к собеседнику: ты (ty)", user)
-        self.assertIn("Манера речи: не указана", user)
+        # Фоновый лор больше не собирает manner, поэтому о нём не пишем вовсе.
+        self.assertNotIn("Манера речи", user)
+        self.assertNotIn("Учитывай манеру", user)
+
+    def test_no_manner_lines_when_card_has_none(self):
+        save_character("Zoe", card={"gender": "female", "address": "ty",
+                                    "description": "Инспектор"})
+        _, user = self._prompt('Zoe: "Nothing to say."')
+        self.assertNotIn("Манера речи", user)
+        self.assertNotIn("Учитывай манеру", user)
+        self.assertIn("3. Если пол unknown", user)
 
     def test_line_without_speaker_gets_defaults(self):
         _, user = self._prompt("A line with no speaker.")
@@ -458,6 +474,13 @@ class TranslationPromptCardTests(TempDataDirCase):
 #  Сохранение карточки из ответа модели
 # --------------------------------------------------------------------------- #
 class BackgroundAnalyzeCardTests(TempDataDirCase):
+    def setUp(self):
+        super().setUp()
+        # Фоновый лор ждёт простоя; в тестах этой паузы не нужно.
+        idle = mock.patch.object(llm.config, "LORE_IDLE_SECONDS", 0.0)
+        idle.start()
+        self.addCleanup(idle.stop)
+
     def test_card_from_model_is_saved(self):
         raw = json.dumps({"Alice": ALICE_CARD}, ensure_ascii=False)
         saved = {}

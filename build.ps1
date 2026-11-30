@@ -1,5 +1,5 @@
 ﻿# build.ps1
-# Сборка «Гаджет Будущего» v1.6.0 (Lightweight) в .exe (--onedir).
+# Сборка «Гаджет Будущего» v1.6.1 (Lightweight) в .exe (--onedir).
 #
 # Запускается через build.bat (ASCII-обёртка). Логика внутри PowerShell, а не
 # cmd, по важной причине: cmd.exe разбирает .bat в текущей кодовой странице
@@ -37,7 +37,7 @@ try {
 }
 
 $AppName = "GadgetOfTheFuture"
-$Version = "v1.6.0"
+$Version = "v1.6.1"
 $SizeLimitMb = 100
 
 function Stop-WithError([string]$Message) {
@@ -241,7 +241,7 @@ foreach ($heavy in @("torch", "easyocr", "torchvision")) {
 Write-Ok "winrt на месте, torch/easyocr отсутствуют."
 
 # --- Файлы рядом с exe -------------------------------------------------------
-Write-Step "Копирую config.py, README для пользователя и создаю пустую папку data\..."
+Write-Step "Копирую config.py, README, LICENSE и создаю пустую папку data\..."
 Copy-Item -LiteralPath (Join-Path $Root "config.py") -Destination (Join-Path $DistDir "config.py") -Force -ErrorAction Stop
 $userReadme = Join-Path $Root "packaging\README-USER.txt"
 if (Test-Path -LiteralPath $userReadme -PathType Leaf) {
@@ -249,16 +249,34 @@ if (Test-Path -LiteralPath $userReadme -PathType Leaf) {
 } else {
     Write-Warning "Нет packaging\README-USER.txt — архив уйдёт без инструкции."
 }
+$licenseFile = Join-Path $Root "LICENSE"
+if (Test-Path -LiteralPath $licenseFile -PathType Leaf) {
+    Copy-Item -LiteralPath $licenseFile -Destination (Join-Path $DistDir "LICENSE") -Force -ErrorAction Stop
+} else {
+    Write-Warning "Нет LICENSE — архив уйдёт без лицензии."
+}
 $dataDir = Join-Path $DistDir "data"
 if (-not (Test-Path -LiteralPath $dataDir)) {
     New-Item -ItemType Directory -Path $dataDir | Out-Null
 }
-Set-Content -LiteralPath (Join-Path $dataDir ".gitkeep") -Value "" -NoNewline
 
 # Персональные данные разработчика НЕ копируем (в них API-ключ и личное):
 #   data\memory.json, data\settings.json, data\characters.json,
 #   data\glossary.json, data\web_cache.json, data\gadget.log
-Write-Ok "config.py и README.txt на месте, data\ пустая."
+# Плюс страховка: даже если что-то из этого случайно оказалось в dist,
+# в релиз оно не попадёт — и никакого .gitkeep (это файл репозитория, не юзера).
+foreach ($pattern in @(
+    ".gitkeep", "*.log", "*.bak*", "*.corrupt-*", "settings.json",
+    "characters.json", "memory.json", "glossary.json", "web_cache.json"
+)) {
+    Get-ChildItem -LiteralPath $dataDir -Filter $pattern -File -ErrorAction SilentlyContinue |
+        Remove-Item -LiteralPath { $_.FullName } -Force -ErrorAction SilentlyContinue
+}
+Get-ChildItem -LiteralPath $DistDir -Recurse -Directory -Filter "__pycache__" -ErrorAction SilentlyContinue |
+    Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+Get-ChildItem -LiteralPath $DistDir -Recurse -File -Filter "*.pyc" -ErrorAction SilentlyContinue |
+    Remove-Item -Force -ErrorAction SilentlyContinue
+Write-Ok "config.py, README.txt и LICENSE на месте, data\ пустая."
 
 # --- [5/5] ZIP ---------------------------------------------------------------
 # Архивируем саму папку, а не её содержимое: при распаковке у пользователя

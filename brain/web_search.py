@@ -15,6 +15,7 @@ import time
 import requests
 from concurrent.futures import ThreadPoolExecutor
 
+from brain.common_words import FREQUENT_ENGLISH
 from brain.paths import data_file, ensure_data_dir
 
 
@@ -64,6 +65,64 @@ _COMMON_WORDS = {
     'sometimes', 'usually', 'often', 'finally', 'suddenly', 'true', 'false',
 }
 
+# Термины интерфейса/меню: это не имена и не термины мира игры. Искать их в
+# интернете бессмысленно, а место в промпте они занимают (см. лог 1.6.0:
+# «Найдено в интернете: Upload», «Continue», «Welcome»).
+_UI_STOPWORDS = {
+    'upload', 'continue', 'welcome', 'start', 'settings', 'options',
+    'option', 'yes', 'no', 'ok', 'okay', 'back', 'save', 'load', 'quit', 'exit',
+    'pause', 'menu', 'cancel', 'apply', 'close', 'open', 'next', 'resume',
+    'retry', 'play', 'select', 'confirm', 'accept', 'decline', 'skip', 'done',
+    'enter', 'return', 'previous', 'default', 'custom', 'language', 'audio',
+    'video', 'graphics', 'controls', 'credits', 'tutorial', 'help', 'about',
+    # приветствия/подписи строк — не термины
+    'hello', 'hi', 'bye', 'goodbye', 'greetings',
+    # предупреждения и служебные заголовки
+    'attention', 'warning', 'notice', 'note', 'chapter', 'episode', 'press',
+    'click', 'tap',
+    # игровые надписи и клавиши управления
+    'mash', 'ctrl', 'shift', 'alt', 'tab', 'esc', 'escape', 'space', 'key',
+    'keys', 'hold', 'aim', 'shoot', 'jump', 'wasd', 'mouse', 'drag', 'scroll',
+    'button', 'buttons', 'arrow', 'arrows', 'backspace', 'delete', 'skip',
+    'cmon',
+}
+
+#: Символы, после которых слово считается началом фразы (не именем).
+_SENTENCE_BOUNDARY = set(".!?:;\"'«»„“”—–-\n\r\t")
+
+#: Все слова, которые не бывают терминами для поиска.
+_STOPWORDS = _COMMON_WORDS | _UI_STOPWORDS
+
+#: Однословный кандидат длиннее — почти наверняка склейка OCR («Killerneeded»).
+#: 11 выбрано так, чтобы отсечь склейку в 12 букв, но не терять длинные имена
+#: (Bartholomew, Christopher — 11).
+_MAX_SINGLE_WORD_LEN = 11
+
+#: Суффиксы форм обычных слов: «Causing» -> «cause», «needed» -> «need».
+_INFLECTION_SUFFIXES = ("ing", "ed")
+
+
+def _is_english_inflection(word):
+    """True, если слово — форма частого английского слова, а не имя.
+
+    «Causing» -> основа «cause» (есть в словаре), «needed» -> «need».
+    Имена на -ed/-ing не страдают: «Ahmed» -> «Ahm»/«Ahme» в словаре нет.
+    """
+    w = (word or "").lower()
+    for suffix in _INFLECTION_SUFFIXES:
+        if len(w) >= len(suffix) + 3 and w.endswith(suffix):
+            stem = w[: -len(suffix)]
+            if stem in FREQUENT_ENGLISH or (stem + "e") in FREQUENT_ENGLISH:
+                return True
+    return False
+
+#: Служебные слова, которые могут начинать настоящее имя («New York»,
+#: «Saint Petersburg») — их из начала термина не срезаем.
+_NAME_PREFIXES = {
+    'new', 'north', 'south', 'east', 'west', 'saint', 'st', 'san', 'los',
+    'las', 'hong', 'port', 'mount', 'lake', 'fort', 'cape', 'old', 'little',
+}
+
 
 def _normalize(word):
     return re.sub(r'[^a-z]', '', (word or '').lower())
@@ -72,8 +131,8 @@ def _normalize(word):
 def is_valid_search_term(term):
     """Пропускает к поиску только имена собственные и сложные термины/аббревиатуры.
 
-    Отсекает: одиночные слова короче 4 букв, стандартные английские слова
-    (артикли, предлоги, местоимения) и банальные фразы типа "Oh wait", "minutes ago".
+    Отсекает: одиночные слова короче 4 букв, стандартные английские слова,
+    термины интерфейса (Upload, Continue, Settings...) и банальные фразы.
     """
     t = (term or '').strip()
     if not t:
@@ -82,16 +141,27 @@ def is_valid_search_term(term):
     words = t.split()
     norm_words = [_normalize(w) for w in words]
 
-    # 1. Фразы целиком из частых/служебных слов — не ищем.
-    if all(n in _COMMON_WORDS for n in norm_words):
+    # 1. Фразы целиком из частых/служебных/UI-слов — не ищем.
+    if all(n in _STOPWORDS for n in norm_words):
         return False
 
-    # 2. Одиночное слово: короче 4 букв — не ищем, и оно должно быть
-    #    именем собственным (с заглавной буквы) или аббревиатурой (ВСЕ КАПСОМ).
+    # 2. Одиночное слово: служебное/UI — не ищем; короче 4 букв — не ищем;
+    #    и оно должно быть именем собственным (с заглавной буквы).
     if len(words) == 1:
+        if norm_words[0] in _STOPWORDS:
+            return False
         if len(words[0]) < 4:
             return False
         if not words[0][0].isupper():
+            return False
+        # Частые английские слова — не имена («Approach», «Excellent»).
+        if norm_words[0] in FREQUENT_ENGLISH:
+            return False
+        # Формы обычных слов («Causing», «needed») — тоже не имена.
+        if _is_english_inflection(norm_words[0]):
+            return False
+        # Склейка OCR вроде «Killerneeded» (13 символов) — не термин.
+        if len(words[0]) > _MAX_SINGLE_WORD_LEN:
             return False
         return True
 
@@ -100,6 +170,11 @@ def is_valid_search_term(term):
     for w in words:
         if not w[0].isupper():
             return False
+    # «Causing Distractions», «Killer Needed» — формы обычных слов, не имя.
+    if any(_is_english_inflection(n) for n in norm_words):
+        return False
+    if len(words[0]) > _MAX_SINGLE_WORD_LEN:
+        return False
     return True
 
 
@@ -180,8 +255,14 @@ def _html_search(query, timeout=8):
         return ''
 
 
-def search_duckduckgo(query, timeout=8):
-    """Возвращает короткий контекст по запросу из DuckDuckGo (или '')."""
+def search_duckduckgo(query, timeout=8, deadline=None):
+    """Возвращает короткий контекст по запросу из DuckDuckGo (или '').
+
+    ``deadline`` — момент ``time.perf_counter()``, после которого новые
+    HTTP-запросы не начинаем. Нужен, потому что один поиск делает до двух
+    запросов (Instant Answer + HTML), и без общего дедлайна бюджет кадра
+    растягивался вдвое-втрое.
+    """
     global _OFFLINE_UNTIL
     query = (query or '').strip()
     if not query:
@@ -189,10 +270,24 @@ def search_duckduckgo(query, timeout=8):
     if time.time() < _OFFLINE_UNTIL:
         return ''
 
-    combined = _instant_answer(query, timeout=timeout)
+    def _left():
+        if deadline is None:
+            return timeout
+        return deadline - time.perf_counter()
+
+    left = _left()
+    if left <= 0.05:
+        return ''
+
+    combined = _instant_answer(query, timeout=min(timeout, left))
     if len(combined) < 40:
-        fallback = _html_search(query, timeout=timeout)
-        combined = _clean((combined + ' ' + fallback).strip())
+        left = _left()
+        if left > 0.05:
+            fallback = _html_search(query, timeout=min(timeout, left))
+            combined = _clean((combined + ' ' + fallback).strip())
+        else:
+            # Бюджет кадра исчерпан — второй запрос не стартуем.
+            combined = _clean(combined)
 
     if not combined:
         _OFFLINE_UNTIL = time.time() + _OFFLINE_PAUSE
@@ -237,81 +332,165 @@ def fetch_character_lore(name, timeout=10):
     return ''
 
 
-def extract_candidate_terms(text):
-    """Достаёт из текста потенциально неизвестные слова: имена, названия, аббревиатуры."""
+def _is_sentence_initial(text, index):
+    """True, если слово с позиции ``index`` стоит в начале фразы."""
+    i = index - 1
+    while i >= 0 and text[i] in " \t":
+        i -= 1
+    if i < 0:
+        return True
+    return text[i] in _SENTENCE_BOUNDARY
+
+
+def _is_speaker_label(text, match):
+    """True, если сразу за словом идёт ':': это подпись говорящего.
+
+    Такие имена покрывают карточки персонажей и лор, в веб-поиске они лишние.
+    """
+    i = match.end()
+    while i < len(text) and text[i] in " \t":
+        i += 1
+    return i < len(text) and text[i] == ':'
+
+
+def extract_candidate_terms(text, limit=2):
+    """Достаёт потенциально неизвестные термины: имена, названия, аббревиатуры.
+
+    Кандидат — слово с заглавной буквы, кроме:
+    * слов из стоп-словаря (UI-кнопки, служебные слова, частые начала фраз:
+      The, Then, And, He, She...);
+    * подписи говорящего («Alice: ...» — это карточка персонажа, не термин).
+    Многословные имена («Vaelith Dorn», «New York») собираются вместе.
+    Не больше ``limit`` кандидатов на кадр.
+    """
     if not text:
         return []
+    text = str(text)
+    matches = list(re.finditer(r"[A-Za-z][A-Za-z']*", text))
+    words = [m.group(0) for m in matches]
 
-    words = re.findall(r"[A-Za-z][A-Za-z']*", text)
-    raw_terms = []
+    candidates = []
+    seen = set()
+    max_terms = max(1, int(limit or 2))
     i = 0
     while i < len(words):
-        w = words[i]
-        if not w[0].isupper():
+        match = matches[i]
+        word = words[i]
+        if not word[0].isupper() or _is_speaker_label(text, match):
             i += 1
             continue
-        seq = [w]
+
+        norm = _normalize(word)
+        next_word = words[i + 1] if i + 1 < len(words) else ""
+        # «New York», «Saint Petersburg» начинаются со служебного слова.
+        name_prefix = (
+            norm in _NAME_PREFIXES and bool(next_word) and next_word[0].isupper()
+        )
+        if norm in _STOPWORDS and not name_prefix:
+            i += 1
+            continue
+
+        seq = [word]
         j = i + 1
         while j < len(words):
+            nxt_match = matches[j]
             nxt = words[j]
-            if nxt[0].isupper() and _normalize(nxt) not in _COMMON_WORDS:
+            if _is_speaker_label(text, nxt_match):
+                break
+            # Не склеиваем слова через границу фразы: «... Simulator! Yandere ...»
+            if _is_sentence_initial(text, nxt_match.start()):
+                break
+            if nxt[0].isupper() and _normalize(nxt) not in _STOPWORDS:
                 seq.append(nxt)
                 j += 1
             else:
                 break
-        raw_terms.append(' '.join(seq))
-        i = j
 
-    final = []
-    seen = set()
-    for t in raw_terms:
-        if not is_valid_search_term(t):
+        term = ' '.join(seq)
+        i = j
+        if not is_valid_search_term(term):
             continue
-        key = t.lower()
+        key = term.lower()
         if key in seen:
             continue
         seen.add(key)
-        final.append(t)
+        candidates.append(term)
+        if len(candidates) >= max_terms:
+            break
 
-    return final
+    return candidates
 
 
-def lookup_terms(terms, known=None, timeout=8, max_workers=3):
+def lookup_terms(terms, known=None, timeout=8, max_workers=3, budget_seconds=None,
+                 request_timeout_max=2.0, min_request_seconds=0.5):
     """Для каждого термина берёт кэш или ищет в DuckDuckGo.
 
-    Возвращает (словарь термин -> контекст, список только что найденных терминов).
+    ``budget_seconds`` ограничивает ОБЩЕЕ время HTTP-поиска за кадр: попадание
+    в кэш бюджет не тратит, перед каждым запросом проверяется остаток, запрос
+    короче ``min_request_seconds`` не стартует — переводим с тем, что успели
+    собрать. Возвращает ``(термин -> контекст, список новых, статистика)``.
     """
     cache = _load_cache()
     known = {_normalize(k) for k in (known or {})}
 
     to_search = []
     result = {}
+    candidates = 0
     for term in terms:
         # Жёсткий фильтр: не ищем мусор/обычные слова, даже если их вернула модель.
         if not is_valid_search_term(term):
             continue
+        candidates += 1
         key = term.lower()
         if _normalize(term) in known:
             continue
         if key in cache and cache[key]:
-            result[term] = cache[key]
+            result[term] = cache[key]  # кэш — не сеть, бюджет не тратит
         else:
             to_search.append(term)
 
     newly = []
-    if to_search:
-        def _run(t):
-            return t, search_duckduckgo(t, timeout=timeout)
+    searched = 0
+    started = time.perf_counter()
+    if budget_seconds is None:
+        if to_search:
+            def _run(t):
+                return t, search_duckduckgo(t, timeout=timeout)
 
-        with ThreadPoolExecutor(max_workers=min(max_workers, len(to_search))) as ex:
-            for term, ctx in ex.map(_run, to_search):
-                if ctx:
-                    cache[term.lower()] = ctx
-                    result[term] = ctx
-                    newly.append(term)
+            with ThreadPoolExecutor(max_workers=min(max_workers, len(to_search))) as ex:
+                for term, ctx in ex.map(_run, to_search):
+                    searched += 1
+                    if ctx:
+                        cache[term.lower()] = ctx
+                        result[term] = ctx
+                        newly.append(term)
+    else:
+        deadline = started + max(0.0, float(budget_seconds))
+        for term in to_search:
+            remaining = deadline - time.perf_counter()
+            if remaining < min_request_seconds:
+                break  # бюджет кадра кончился — переводим с тем, что есть
+            per_timeout = min(
+                remaining, float(request_timeout_max), float(timeout)
+            )
+            # Дедлайн передаём внутрь: один поиск = до двух HTTP-запросов.
+            ctx = search_duckduckgo(term, timeout=per_timeout, deadline=deadline)
+            searched += 1
+            if ctx:
+                cache[term.lower()] = ctx
+                result[term] = ctx
+                newly.append(term)
 
-    _save_cache(cache)
-    return result, newly
+    elapsed = time.perf_counter() - started
+    if searched:
+        _save_cache(cache)
+    stats = {
+        "candidates": candidates,
+        "searched": searched,
+        "new": len(newly),
+        "elapsed": elapsed,
+    }
+    return result, newly, stats
 
 
 def format_context(term_context):

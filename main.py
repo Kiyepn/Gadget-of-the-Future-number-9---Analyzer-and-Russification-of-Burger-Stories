@@ -35,7 +35,7 @@ from brain.ocr_providers import (
 from brain.overlay import Overlay
 from brain.paths import data_location_hint, ensure_data_dir
 from brain.providers import PROVIDERS, make_provider, settings_fingerprint
-from brain.settings import load_settings
+from brain.settings import load_settings, settings_path
 from brain.version import APP_TITLE, __version__
 
 log = logging.getLogger(__name__)
@@ -51,6 +51,8 @@ _LAST_TRANSLATION = None
 _pause_toggle = threading.Event()
 _clear_request = threading.Event()
 _last_error_card_at = 0.0
+#: Время правки settings.json, для которого оверлей уже обновлён.
+_SETTINGS_MTIME = None
 
 _ELEVATION_WARNING = (
     "Запущено с правами администратора: UIPI может скрыть оверлей — "
@@ -422,6 +424,38 @@ def _show_error_card_rate_limited(message=""):
         _overlay.show_status(text, "error", duration=6)
 
 
+def _sync_overlay_settings():
+    """Подхватывает смену темы и настроек оверлея без перезапуска переводчика.
+
+    Лаунчер при смене темы сохраняет settings.json. Раньше переводчик читал
+    настройки только при старте, поэтому карточка оставалась старой темы до
+    перезапуска. Теперь цикл захвата раз в кадр проверяет mtime файла и, если
+    он изменился, отдаёт свежие настройки в Overlay.update_config().
+    """
+    global _SETTINGS_MTIME
+    if _overlay is None:
+        return
+    try:
+        mtime = os.path.getmtime(settings_path())
+    except OSError:
+        return
+    if mtime == _SETTINGS_MTIME:
+        return
+    _SETTINGS_MTIME = mtime
+    try:
+        fresh = load_settings()
+    except Exception:
+        log.exception("Не удалось перечитать настройки для оверлея")
+        return
+    try:
+        _overlay.update_config(fresh)
+    except Exception:
+        log.exception("Не удалось применить новые настройки оверлея")
+        return
+    accent = fresh.get("overlay_accent") or fresh.get("launcher_theme")
+    log.info("Настройки оверлея обновлены на лету (тема: %s).", accent)
+
+
 # ============ цикл захвата ============
 
 def _capture_loop(ocr, translate, analyze_character, clear_memory):
@@ -441,6 +475,7 @@ def _capture_loop(ocr, translate, analyze_character, clear_memory):
 
     while not _stop_event.is_set():
         try:
+            _sync_overlay_settings()
             if _pause_toggle.is_set():
                 _pause_toggle.clear()
                 paused = not paused
@@ -629,7 +664,7 @@ def _migrate_character_cards():
 
 
 def _run_translator(args):
-    global _overlay, _mutex_handle
+    global _overlay, _mutex_handle, _SETTINGS_MTIME
 
     _guard_std_streams()
     _enable_dpi_awareness()
@@ -667,6 +702,13 @@ def _run_translator(args):
         if _overlay is not None and not _overlay.start():
             log.warning("Оверлей не запустился — продолжаем без него.")
             _overlay = None
+        if _overlay is not None:
+            # Текущие настройки уже применены при старте; запоминаем mtime,
+            # чтобы цикл захвата реагировал только на реальные изменения.
+            try:
+                _SETTINGS_MTIME = os.path.getmtime(settings_path())
+            except OSError:
+                _SETTINGS_MTIME = None
 
         if _overlay is not None:
             _overlay.show_status("Загрузка OCR...", "info", duration=0)

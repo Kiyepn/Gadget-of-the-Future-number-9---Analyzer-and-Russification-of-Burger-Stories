@@ -51,6 +51,7 @@ def _clear_lore_state():
     with llm._LORE_LOCK:
         llm._LORE_INFLIGHT.clear()
         llm._LORE_LAST_ATTEMPT.clear()
+        llm._LORE_RETRY_OVERRIDE.clear()
 
 
 class LoreModelConfigTests(unittest.TestCase):
@@ -284,6 +285,10 @@ class BackgroundAnalyzeTests(unittest.TestCase):
         patcher = mock.patch.object(llm, "save_character", side_effect=_save)
         patcher.start()
         self.addCleanup(patcher.stop)
+        # Фоновый лор ждёт простоя; в тестах этой паузы не нужно.
+        idle = mock.patch.object(llm.config, "LORE_IDLE_SECONDS", 0.0)
+        idle.start()
+        self.addCleanup(idle.stop)
 
     def test_duckduckgo_hit_does_not_call_model(self):
         with mock.patch.object(
@@ -397,6 +402,9 @@ class LoreDeduplicationTests(unittest.TestCase):
 
     def setUp(self):
         _clear_lore_state()
+        idle = mock.patch.object(llm.config, "LORE_IDLE_SECONDS", 0.0)
+        idle.start()
+        self.addCleanup(idle.stop)
 
     def tearDown(self):
         _clear_lore_state()
@@ -506,7 +514,8 @@ class LegacyConfigMigrationTests(unittest.TestCase):
 
 class LoreTimingLogTests(unittest.TestCase):
     def test_logs_model_and_elapsed_time(self):
-        with mock.patch.object(llm.web_search, "fetch_character_lore", return_value=""), \
+        with mock.patch.object(llm.config, "LORE_IDLE_SECONDS", 0.0), \
+                mock.patch.object(llm.web_search, "fetch_character_lore", return_value=""), \
                 mock.patch.object(
                     llm, "_lore_completion", return_value='{"Alice": "Спокойная и уверенная."}'
                 ), mock.patch.object(llm, "save_character"), \

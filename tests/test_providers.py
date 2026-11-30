@@ -10,7 +10,9 @@
 
 import json
 import os
+import re
 import sys
+import time
 import unittest
 from types import SimpleNamespace
 from unittest import mock
@@ -332,6 +334,98 @@ class GenerateSuccessTests(unittest.TestCase):
         fake = FakeResponse({"choices": [{"message": {"content": ""}}]})
         with patch_post(return_value=fake):
             self.assertEqual(self.provider.generate("x"), "")
+
+    def test_finish_reason_is_captured(self):
+        fake = FakeResponse(
+            {"choices": [{"message": {"content": "обрезано"}, "finish_reason": "length"}]}
+        )
+        with patch_post(return_value=fake):
+            self.provider.generate("x")
+        # Нужно лору: обрезанный JSON не должен блокировать персонажа на 10 минут.
+        self.assertEqual(self.provider.last_finish_reason, "length")
+
+    def test_finish_reason_stop(self):
+        fake = FakeResponse(
+            {"choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}]}
+        )
+        with patch_post(return_value=fake):
+            self.provider.generate("x")
+        self.assertEqual(self.provider.last_finish_reason, "stop")
+
+    def test_log_has_finish_reason_and_tokens_per_second(self):
+        fake = FakeResponse({
+            "choices": [{"message": {"content": "ответ"}, "finish_reason": "stop"}],
+            "usage": {"completion_tokens": 40},
+        })
+        with patch_post(return_value=fake), self.assertLogs(
+            providers.log, level="INFO"
+        ) as captured:
+            self.provider.generate("x")
+
+        text = "\n".join(captured.output)
+        self.assertIn("finish=stop", text)
+        self.assertIn("tok/s=", text)
+        self.assertIn(f"model={self.provider.config.model}", text)
+        match = re.search(r"tok/s=([0-9.]+)", text)
+        self.assertIsNotNone(match)
+        self.assertGreater(float(match.group(1)), 0)
+
+    def test_tokens_per_second_estimated_without_usage(self):
+        fake = FakeResponse(
+            {"choices": [{"message": {"content": "abcdefgh"}, "finish_reason": "length"}]}
+        )
+        with patch_post(return_value=fake), self.assertLogs(
+            providers.log, level="INFO"
+        ) as captured:
+            self.provider.generate("x")
+        text = "\n".join(captured.output)
+        self.assertIn("finish=length", text)
+        self.assertIn("tok/s=", text)
+
+
+# --------------------------------------------------------------------------- #
+#  Метрики в логе: queue_wait отдельно от gen_time
+# --------------------------------------------------------------------------- #
+class ProviderMetricsTests(unittest.TestCase):
+    """queue_wait — наша задержка до старта запроса, gen_time — генерация."""
+
+    def setUp(self):
+        self.provider = ollama_provider()
+        self.addCleanup(self.provider.close)
+
+    def test_log_has_queue_wait_and_timeout(self):
+        fake = FakeResponse({"choices": [{"message": {"content": "ok"}}]})
+        with patch_post(return_value=fake), self.assertLogs(
+            providers.log, level="INFO"
+        ) as captured:
+            self.provider.generate(
+                "x", timeout=77, enqueued_at=time.perf_counter() - 0.5
+            )
+
+        text = "\n".join(captured.output)
+        self.assertIn("queue_wait=", text)
+        self.assertIn("timeout=77", text)
+        match = re.search(r"queue_wait=([0-9.]+)s", text)
+        self.assertIsNotNone(match)
+        self.assertAlmostEqual(float(match.group(1)), 0.5, delta=0.3)
+
+    def test_queue_wait_zero_without_enqueued_at(self):
+        fake = FakeResponse({"choices": [{"message": {"content": "ok"}}]})
+        with patch_post(return_value=fake), self.assertLogs(
+            providers.log, level="INFO"
+        ) as captured:
+            self.provider.generate("x")
+        self.assertIn("queue_wait=0.00s", "\n".join(captured.output))
+
+    def test_timeout_log_mentions_queue_wait(self):
+        with patch_post(side_effect=requests.Timeout("late")), self.assertLogs(
+            providers.log, level="ERROR"
+        ) as captured:
+            with self.assertRaises(requests.Timeout):
+                self.provider.generate("x", timeout=5, enqueued_at=time.perf_counter())
+        text = "\n".join(captured.output)
+        self.assertIn("queue_wait=", text)
+        self.assertIn("timeout=5", text)
 
 
 # --------------------------------------------------------------------------- #

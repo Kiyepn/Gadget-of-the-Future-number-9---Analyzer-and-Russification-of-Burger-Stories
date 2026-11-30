@@ -25,6 +25,16 @@ def log_file_path():
     return os.path.join(data_dir(), LOG_FILE_NAME)
 
 
+def _running_under_tests():
+    """True, если код вызван из тестового процесса.
+
+    Тесты не должны писать в боевой data/gadget.log: GUI-тест создаёт лаунчер,
+    тот вызывает setup_logging(), и дальше весь прогон засоряет журнал
+    пользователя. В тестах оставляем только вывод в консоль.
+    """
+    return "unittest" in sys.modules or "pytest" in sys.modules
+
+
 class _SafeStreamHandler(logging.StreamHandler):
     """StreamHandler, который не падает и не печатает мусор при stdout=None."""
 
@@ -53,16 +63,17 @@ def setup_logging(level=logging.INFO):
         datefmt="%Y-%m-%d %H:%M:%S",
     )
 
-    try:
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        file_handler = logging.handlers.RotatingFileHandler(
-            path, maxBytes=_MAX_BYTES, backupCount=_BACKUP_COUNT, encoding="utf-8"
-        )
-        file_handler.setFormatter(fmt)
-        root.addHandler(file_handler)
-    except Exception:
-        # Если файл лога недоступен — приложение всё равно должно работать.
-        pass
+    if not _running_under_tests():
+        try:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            file_handler = logging.handlers.RotatingFileHandler(
+                path, maxBytes=_MAX_BYTES, backupCount=_BACKUP_COUNT, encoding="utf-8"
+            )
+            file_handler.setFormatter(fmt)
+            root.addHandler(file_handler)
+        except Exception:
+            # Если файл лога недоступен — приложение всё равно должно работать.
+            pass
 
     # В консоль пишем, только если консоль реально существует.
     stdout = sys.stdout

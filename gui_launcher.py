@@ -821,8 +821,8 @@ class TranslatorLauncher(ctk.CTk):
 
         self.theme_hint = ctk.CTkLabel(
             card, text=(
-                "Тема применяется к лаунчеру и к карточке перевода "
-                "(карточка перекрасится после перезапуска переводчика)."
+                "Тема применяется к лаунчеру и к карточке перевода сразу, "
+                "без перезапуска переводчика."
             ),
             font=ctk.CTkFont(size=11), text_color=MUTED, wraplength=520, justify="left",
         )
@@ -1017,7 +1017,7 @@ class TranslatorLauncher(ctk.CTk):
         }
 
     def _persist_overlay(self):
-        """Сохраняет настройки оверлея в settings.json (применятся при запуске)."""
+        """Сохраняет настройки оверлея в settings.json (применяются на лету)."""
         merged = dict(self.settings)
         merged.update(self._overlay_settings())
         merged.update({
