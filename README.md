@@ -1,5 +1,6 @@
 # Гаджет Будущего №9: АНАЛИЗАТОР И РУСИФИКАЦИЯ БУРГЕРНЫХ НОВЕЛЛ
 
+[![XERJ Corpus Hub contributor](https://hub.xerj.org/contributors/Kiyepn/badge.svg)](https://hub.xerj.org/contributors/Kiyepn)
 
 ### Как это работает:
 1. Жмешь `Win + Shift + S` и выделяешь область с текстом.
