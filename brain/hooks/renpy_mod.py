@@ -857,8 +857,10 @@ def detect_renpy_game(path):
 
     if chosen is None:
         raise HookInstallError(
-            "Это не похоже на игру Ren'Py: %s. Нужна папка игры с подпапками "
-            "game/ и renpy/ (или сама папка game с файлами .rpa/.rpyc)."
+            "Это не Ren'Py-игра: %s. Хук поддерживает только Ren'Py 7/8 "
+            "(папка игры с game/ и renpy/ или сама game/ с .rpa/.rpyc). "
+            "Для Steins;Gate (MAGES.), Unity и других движков используй "
+            "авто-OCR области в лаунчере — он работает с любой игрой."
             % normalized,
             path=normalized,
         )

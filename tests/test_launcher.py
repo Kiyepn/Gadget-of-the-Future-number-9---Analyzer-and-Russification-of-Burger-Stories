@@ -732,6 +732,12 @@ class CaptureModeTests(unittest.TestCase):
             set(launcher.CAPTURE_MODE_LABELS.values()), {"hook", "screenshot"}
         )
 
+    def test_hook_scope_hint_explains_renpy_only_and_auto_ocr(self):
+        for word in ("Ren'Py 7/8", "Steins;Gate", "MAGES.", "Unity", "авто-OCR"):
+            self.assertIn(word, launcher.HOOK_SCOPE_HINT)
+        self.assertIn("только для Ren'Py 7/8", launcher.CAPTURE_HINTS["hook"])
+        self.assertIn("для любой игры", launcher.CAPTURE_HINTS["hook"])
+
     def test_hook_status_mentions_hooks_and_fallback(self):
         text = launcher.launch_status_text({"capture_mode": "hook"})
         self.assertIn("Хук-режим", text)

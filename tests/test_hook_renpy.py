@@ -607,6 +607,8 @@ class InstallHookTests(TempHookCase):
         with self.assertRaises(HookInstallError) as ctx:
             install_hook(bad)
         self.assertIn("Ren'Py", str(ctx.exception))
+        self.assertIn("авто-OCR", str(ctx.exception))
+        self.assertIn("Steins;Gate", str(ctx.exception))
         self.assertIsNone(load_state())
         self.assertFalse(os.path.exists(self.state_path()))
         self.assertEqual(installed_games(), [])

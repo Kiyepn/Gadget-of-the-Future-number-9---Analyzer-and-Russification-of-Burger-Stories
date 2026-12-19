@@ -6,7 +6,7 @@
 python -m unittest discover -s tests -v
 ```
 
-Ожидаемый результат: **812 тестов, OK** (было 353 в v1.6.1). Полный прогон не
+Ожидаемый результат: **813 тестов, OK** (было 353 в v1.6.1). Полный прогон не
 пишет в боевой журнал, не трогает реальный буфер обмена, экран и игры.
 
 | Набор | Что проверяет |
@@ -82,8 +82,8 @@ python -m unittest discover -s tests -v
 
 ### Сборка v1.7.0 и замороженный exe
 - `build.bat` → `BUILD_EXIT=0`: `dist\GadgetOfTheFuture\GadgetOfTheFuture.exe`,
-  `dist\GadgetOfTheFuture-v1.7.0.zip` (23.57 МБ), `.sha256`
-  `b5bcdbb85e45c725707c25df28ec4a0d28f2e2ffa3b821cbaa8733f2cc571c5f`.
+  `dist\GadgetOfTheFuture-v1.7.0.zip` (23.56 МБ), `.sha256`
+  `511c9178b35a592af2cec1abff3a0b200d623d24e0498d77e0787028eb0378dd`.
   `winrt` на месте, `torch`/`easyocr` отсутствуют.
 - В ZIP нет `settings.json`, `memory.json`, `characters.json`, `glossary.json`,
   `gadget.log`, `renpy_hook.json` — внутри одна папка `GadgetOfTheFuture/`:
@@ -168,7 +168,7 @@ python -m unittest discover -s tests -v
   области), `test_region_position_matches_selected_area_and_persists`
   (совпадение окна с областью, автоподбор шрифта, отсутствие автоскрытия),
   fallback без области, живое переключение `update_config`, настройки и UI
-  лаунчера. Полный прогон — **812 тестов, OK**.
+  лаунчера. Полный прогон — **813 тестов, OK**.
 - Ручной/живой прогон (debug-скрипт):
   - DPI-неосведомлённый процесс, область `[100, 200, 800, 300]` →
     окно `640x240+80+160` (Tk-координаты), `auto_hide_ms=0`, шрифт 24 px,
@@ -213,7 +213,7 @@ python -m unittest discover -s tests -v
 - короткие реплики (`Yes.`/`No.`) сравниваются только точно.
 
 Тесты: `SameUtteranceKeyTests` (4), `PipelineTests` (+5), `ScreenRegionSource`
-(+2); полный прогон — **812 тестов, OK**. Живой прогон: те же варианты, что в
+(+2); полный прогон — **813 тестов, OK**. Живой прогон: те же варианты, что в
 журнале, через `ScreenRegionSource` + `CleaningPipeline` дают один перевод;
 новая строка переводится сразу. В журнале больше нет серии одинаковых
 `[Hook] [авто-OCR области]` на одну реплику.
@@ -239,7 +239,7 @@ python -m unittest discover -s tests -v
   короткая реплика получает одинаковый ключ и дедуплицируется точно;
 - тесты: `test_short_ocr_tail_noise_is_one_line`, тесты
   `SameUtteranceKeyTests`, `test_ocr_short_line_tail_letter_is_not_emitted` (+4);
-полный прогон — **812 тестов, OK**.
+полный прогон — **813 тестов, OK**.
 - Замороженный exe, точный сценарий из журнала: `"Um, sure. I guess so." O` →
   `C` → `O` — один `[Hook:screen]`, один `Перевод:`; после смены на
   `Sure, take as many as you want.` — второй перевод. В журнале переведённый
@@ -263,11 +263,27 @@ ZIP (в архив не попадают). Состояние хука AQUA во
 Тест `test_region_font_size_follows_user_setting_live`: 14 → 30 → 40 → 18 px,
 `debug_hwnd_info()["font_size"]` совпадает с настройкой; существующий тест
 геометрии теперь ждёт ровно заданный 14 px (а не авторазмер). Полный прогон —
-**812 тестов, OK**.
+**813 тестов, OK**.
 - Живой прогон на текущей области пользователя `[619, 970, 1258, 469]`:
   `overlay_font_size` 18 → 30 → 40 дал `font_size` 18 / 30 / 40; окно осталось
   `1258x469+619+970`; скриншот при 40 px — перевод занимает область, `EN:`
   скрывается, потому что не помещается. Изменение применяется на лету.
+
+### Границы Ren'Py-хука: Steins;Gate (22:06)
+Пользователь попробовал поставить хук в **Steins;Gate** (Steam, appid 412830) и
+получил отказ. Проверено: игра лежит в
+`C:\Program Files (x86)\Steam\steamapps\common\STEINS;GATE`; там `Game.exe`,
+`USRDIR/`, `.mpk` (в т.ч. `script.mpk`), `bink2w32.dll`, `languagebarrier/` —
+это MAGES. engine, а не Ren'Py (нет `renpy/` и `.rpa`). Ren'Py-хук добавляет
+`.rpy`-мод в `game/` и с другим движком работать не может; это не ошибка
+установки. Для Steins;Gate/Unity и других игр — авто-OCR области (и при желании
+«Поверх текста»); true-хук для MAGES. потребовал бы отдельного
+LanguageBarrier-плагина/разбора `script.mpk`.
+
+UI уточнён: кнопка «Установить Ren'Py-хук…», подсказка в карточке
+`HOOK_SCOPE_HINT`, ошибка при выборе не-Ren'Py папки упоминает Steins;Gate и
+авто-OCR. Тест `test_hook_scope_hint_explains_renpy_only_and_auto_ocr`;
+полный прогон — **813 тестов, OK**.
 
 ## Ручной чек-лист перед публикацией
 
@@ -278,7 +294,7 @@ ZIP (в архив не попадают). Состояние хука AQUA во
    - [ ] Тема меняется; карточка «Захват текста» не пропадает и сохраняет
          состояние.
 2. **Ren'Py-хук на AQUA.**
-   - [ ] «Установить в игру…» → выбрать `AQUA-1.0-pc` → статус «установлен —
+   - [ ] «Установить Ren'Py-хук…» → выбрать `AQUA-1.0-pc` → статус «установлен —
          AQUA.exe (Ren'Py 8.5.2)», режим переключился на «Хуки».
    - [ ] Запустить переводчик, затем AQUA; в журнале `[Hook:renpy] Текст: …`,
          в оверлее — перевод; имя говорящего не «плывёт».

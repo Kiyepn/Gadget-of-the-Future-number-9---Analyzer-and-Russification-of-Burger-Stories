@@ -459,13 +459,22 @@ CAPTURE_MODE_KEYS = {v: k for k, v in CAPTURE_MODE_LABELS.items()}
 
 CAPTURE_HINTS = {
     "hook": (
-        "Хуки сами подхватывают текст: Ren'Py-мод (рекомендуется), буфер обмена "
-        "(в игре Shift+C) или авто-OCR области. Win+Shift+S остаётся запасным вариантом."
+        "Хуки сами подхватывают текст: Ren'Py-мод (только для Ren'Py 7/8), буфер "
+        "обмена (в игре Shift+C) или авто-OCR области (для любой игры). "
+        "Win+Shift+S остаётся запасным вариантом."
     ),
     "screenshot": (
         "Классический режим: Win+Shift+S → OCR → перевод. Хуки в этом режиме выключены."
     ),
 }
+
+#: Важное ограничение Ren'Py-хука: он не универсальный. Показываем прямо в
+#: карточке, чтобы не искали «Установить в игру» для Steins;Gate/Unity.
+HOOK_SCOPE_HINT = (
+    "Ren'Py-хук работает только с играми на Ren'Py 7/8 (папка с game/ и renpy/). "
+    "Для Steins;Gate (MAGES.), Unity и других движков используй авто-OCR области: "
+    "он работает с любой игрой и может показывать перевод поверх текста."
+)
 
 CLIPBOARD_HINT_OPEN = (
     "Цель не задана: принимается текст из любого приложения, кроме самого гаджета; "
@@ -950,8 +959,8 @@ class TranslatorLauncher(ctk.CTk):
         hook_buttons = ctk.CTkFrame(card, fg_color="transparent")
         hook_buttons.pack(fill="x", padx=20, pady=(8, 4))
         self.hook_install_btn = ctk.CTkButton(
-            hook_buttons, text="Установить в игру…", command=self._install_renpy_hook,
-            height=30, corner_radius=8, width=170,
+            hook_buttons, text="Установить Ren'Py-хук…", command=self._install_renpy_hook,
+            height=30, corner_radius=8, width=190,
             fg_color="#2a2a3a", hover_color="#3a3a4c",
             font=ctk.CTkFont(size=12), text_color=TEXT,
         )
@@ -963,6 +972,12 @@ class TranslatorLauncher(ctk.CTk):
             font=ctk.CTkFont(size=12), text_color=TEXT, state="disabled",
         )
         self.hook_uninstall_btn.pack(side="left", padx=(8, 0))
+
+        self.hook_scope_hint = ctk.CTkLabel(
+            card, text=HOOK_SCOPE_HINT, font=ctk.CTkFont(size=11),
+            text_color=MUTED, wraplength=520, justify="left",
+        )
+        self.hook_scope_hint.pack(fill="x", padx=20, pady=(2, 6))
 
         ctk.CTkLabel(
             card,
