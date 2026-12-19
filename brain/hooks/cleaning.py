@@ -17,6 +17,7 @@
 
 from __future__ import annotations
 
+import difflib
 import re
 import time
 from dataclasses import dataclass
@@ -260,6 +261,39 @@ def is_continuation(previous, current):
     )
 
 
+def same_utterance_key(first, second):
+    """True, если два ключа — одна реплика с OCR-шумом, а не новый текст.
+
+    Windows OCR на статичном кадре периодически «дрожит»: меняет регистр,
+    приписывает/теряет хвост (имя говорящего, ``...?``), обрезает последнюю
+    строку. Раньше дедупликация сравнивала ключи точно, поэтому каждая такая
+    вариация считалась новой репликой и заново переводилась (см. журнал:
+    ``"But in this case..."O Rintaro`` / ``C Rintaro`` / ``U Rintaro``).
+
+    Правила намеренно осторожные:
+      * точное совпадение ключей;
+      * один ключ — префикс другого (OCR потерял/вернул хвост), причём короткий
+        вариант не короче 12 символов и не меньше 60% длинного;
+      * для длинных текстов (от 24 символов) — сходство SequenceMatcher ≥ 0.90.
+    Короткие реплики вроде «Yes.»/«No.» сравниваются только точно, чтобы не
+    склеивать разные короткие ответы.
+    """
+    if not first or not second:
+        return False
+    if first == second:
+        return True
+    if first.startswith(second) or second.startswith(first):
+        short, long = (first, second) if len(first) <= len(second) else (second, first)
+        if len(short) >= 12 and len(short) >= 0.6 * len(long):
+            return True
+    if min(len(first), len(second)) < 24:
+        return False
+    return (
+        difflib.SequenceMatcher(None, first, second, autojunk=False).ratio()
+        >= 0.90
+    )
+
+
 @dataclass(frozen=True)
 class CleaningConfig:
     """Настройки очистки (собираются из settings.json в runtime.py)."""
@@ -374,6 +408,11 @@ class CleaningPipeline:
         self._last_emit_at = 0.0
         self._last_emit_text = ""
         self._last_reason = ""
+        #: Варианты последней выданной реплики (OCR-дрожание). Пока на экране
+        #: та же строка, её новые варианты не должны запускать перевод заново.
+        self._current_keys = []
+        #: Варианты текущего кандидата (чтобы после выдачи помнить их все).
+        self._pending_variants = []
 
     @property
     def config(self):
@@ -399,24 +438,59 @@ class CleaningPipeline:
             self._last_reason = reason
             return reason
 
+        source = cleaned.source or event.source or ""
         key = text_key(cleaned.speaker, cleaned.text)
         if not key:
             self._last_reason = REASON_EMPTY
             return REASON_EMPTY
 
-        # Дубль последней выданной реплики — не переводим повторно.
-        if (
-            self._last_emit_key is not None
-            and key == self._last_emit_key
-            and (now - self._last_emit_at) < self._config.dedupe_window
-        ):
+        # --- Дедупликация текущей реплики (включая OCR-вариации) ------------
+        # Для OCR-источника совпадение с текущей репликой считается дублем
+        # независимо от возраста: строка может висеть на экране минуту, и
+        # каждый её «дрожащий» вариант не должен переводиться заново. Для
+        # хука/буфера сохраняем временное окно (повтор той же реплики позже —
+        # это уже новое событие).
+        duplicate = False
+        if self._current_keys:
+            matches_current = any(
+                same_utterance_key(existing, key)
+                for existing in self._current_keys
+            )
+            if matches_current:
+                if source == SOURCE_SCREEN:
+                    duplicate = self._config.dedupe_window > 0
+                else:
+                    duplicate = (
+                        now - self._last_emit_at
+                    ) < self._config.dedupe_window
+        if duplicate:
+            self._remember_current_key(key)
             self._last_reason = REASON_DUPLICATE
             return REASON_DUPLICATE
 
+        # --- Склейка кандидата ----------------------------------------------
         # Тот же текст уже ждёт своей очереди: обновляем данные, но не сбрасываем
         # таймер стабильности (иначе бесконечные повторы не дадут перевести).
         if self._pending_key == key:
             self._pending = cleaned
+            self._last_reason = ""
+            return ""
+
+        # OCR-вариация того же кандидата: не считаем её новой репликой.
+        # Оставляем более полный вариант (длиннее), а таймер стабильности
+        # сбрасываем только при существенном удлинении — это уже набор текста,
+        # а не восстановление потерянного хвоста.
+        if self._pending_key is not None and same_utterance_key(
+            self._pending_key, key
+        ):
+            self._add_pending_variant(key)
+            old_key = self._pending_key
+            if len(key) > len(old_key):
+                growth = len(key) - len(old_key)
+                self._pending = cleaned
+                self._pending_key = key
+                if growth >= max(8, int(len(old_key) * 0.15)):
+                    self._pending_at = now
             self._last_reason = ""
             return ""
 
@@ -425,6 +499,7 @@ class CleaningPipeline:
         self._pending = cleaned
         self._pending_key = key
         self._pending_at = now
+        self._pending_variants = [key]
         self._last_reason = ""
         return ""
 
@@ -450,18 +525,36 @@ class CleaningPipeline:
         self._pending = None
         self._pending_key = None
         self._pending_at = 0.0
+        self._pending_variants = []
         if clear_dedupe:
             self._last_emit_key = None
             self._last_emit_at = 0.0
             self._last_emit_text = ""
+            self._current_keys = []
 
     def _emit(self, now):
         event = self._pending
         self._last_emit_key = self._pending_key
         self._last_emit_at = now
         self._last_emit_text = event.display_text()
+        self._current_keys = list(self._pending_variants) or [self._pending_key]
         self._pending = None
         self._pending_key = None
         self._pending_at = 0.0
+        self._pending_variants = []
         self._last_reason = ""
         return event
+
+    def _remember_current_key(self, key):
+        if not key or key in self._current_keys:
+            return
+        self._current_keys.append(key)
+        if len(self._current_keys) > 24:
+            del self._current_keys[:-24]
+
+    def _add_pending_variant(self, key):
+        if not key or key in self._pending_variants:
+            return
+        self._pending_variants.append(key)
+        if len(self._pending_variants) > 24:
+            del self._pending_variants[:-24]

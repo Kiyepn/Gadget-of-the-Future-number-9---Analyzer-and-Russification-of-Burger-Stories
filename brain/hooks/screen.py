@@ -32,6 +32,7 @@ import sys
 import time
 
 from .base import SOURCE_SCREEN, TextEvent, TextSource
+from .cleaning import same_utterance_key, text_key
 
 log = logging.getLogger("brain.hooks.screen")
 #: Логгер по умолчанию для экземпляров ScreenRegionSource (параметр log
@@ -744,6 +745,22 @@ class ScreenRegionSource(TextSource):
             # Тот же текст — не шлём событие. Таймер стабильности в
             # CleaningPipeline при этом не сбрасывается и может истечь.
             return []
+
+        # OCR на статичном кадре «дрожит»: то потеряет хвост строки/имя
+        # говорящего, то вернёт его, то сменит регистр. Это не новая реплика —
+        # не отдаём её в перевод (иначе один и тот же текст анализируется
+        # заново каждые несколько секунд). Канонизируем более полный вариант.
+        if self._last_text:
+            previous_key = text_key("", self._last_text)
+            current_key = text_key("", text)
+            if same_utterance_key(previous_key, current_key):
+                if len(current_key) > len(previous_key):
+                    self._last_text = text
+                self._log.debug(
+                    "OCR области: вариант той же реплики пропущен: %r",
+                    text[:160],
+                )
+                return []
 
         self._last_text = text
         return [

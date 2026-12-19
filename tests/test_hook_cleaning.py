@@ -389,6 +389,104 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual(event.speaker, "Bree")
         self.assertEqual(pipe.last_emitted_text, "Bree: Hello there")
 
+    # ---- OCR-дрожание: одна и та же реплика не должна переводиться заново ----
+    def test_ocr_similar_variants_after_emit_are_duplicates(self):
+        pipe = self._pipeline(screen_stable_seconds=0.1, dedupe_window=5.0)
+        first = "\"But in this case, by 'unknown' ...\"O Rintaro"
+        second = "\"But in this case, by 'unknown'...\"C Rintaro"
+        third = "\"But in this case, by 'unknown' ...\"U Rintaro"
+        self.assertEqual(
+            pipe.ingest(TextEvent(text=first, source=SOURCE_SCREEN), now=0.0), ""
+        )
+        self.assertIsNotNone(pipe.poll(now=0.1))
+        for index, variant in enumerate((second, first, third), start=1):
+            reason = pipe.ingest(
+                TextEvent(text=variant, source=SOURCE_SCREEN), now=1.0 + index
+            )
+            self.assertEqual(reason, REASON_DUPLICATE, variant)
+            self.assertIsNone(pipe.poll(now=2.0 + index), variant)
+        # Даже спустя окно дедупликации та же строка на экране не переводится.
+        self.assertEqual(
+            pipe.ingest(TextEvent(text=second, source=SOURCE_SCREEN), now=100.0),
+            REASON_DUPLICATE,
+        )
+
+    def test_long_truncated_ocr_variant_is_duplicate(self):
+        pipe = self._pipeline(screen_stable_seconds=0.1, dedupe_window=5.0)
+        full = 'Hey, Mayuri. Can I use these paper cups?"O'
+        short = "Hey, Mayuri. Can I use these paper"
+        upper = 'Hey, Mayuri. Can I use these paper CUPS?"O'
+        pipe.ingest(TextEvent(text=full, source=SOURCE_SCREEN), now=0.0)
+        self.assertIsNotNone(pipe.poll(now=0.1))
+        for index, variant in enumerate((short, upper, full), start=1):
+            self.assertEqual(
+                pipe.ingest(
+                    TextEvent(text=variant, source=SOURCE_SCREEN), now=2.0 + index
+                ),
+                REASON_DUPLICATE,
+                variant,
+            )
+            self.assertIsNone(pipe.poll(now=3.0 + index))
+
+    def test_same_short_line_after_other_line_is_allowed_on_screen(self):
+        pipe = self._pipeline(screen_stable_seconds=0.1, dedupe_window=10.0)
+        pipe.ingest(TextEvent(text="Yes.", source=SOURCE_SCREEN), now=0.0)
+        self.assertIsNotNone(pipe.poll(now=0.1))
+        pipe.ingest(TextEvent(text="No.", source=SOURCE_SCREEN), now=0.2)
+        self.assertIsNotNone(pipe.poll(now=0.31))
+        self.assertEqual(
+            pipe.ingest(TextEvent(text="Yes.", source=SOURCE_SCREEN), now=0.4), ""
+        )
+        self.assertIsNotNone(pipe.poll(now=0.51))
+
+    def test_pending_ocr_variant_keeps_longest_and_timer(self):
+        pipe = self._pipeline(screen_stable_seconds=0.7, dedupe_window=10.0)
+        short = "Hey, Mayuri. Can I use these paper"
+        full = "Hey, Mayuri. Can I use these paper cups?"
+        pipe.ingest(TextEvent(text=short, source=SOURCE_SCREEN), now=0.0)
+        # Вариант длиннее на несколько символов — это восстановленный хвост,
+        # а не набор: таймер стабильности не сбрасываем.
+        pipe.ingest(TextEvent(text=full, source=SOURCE_SCREEN), now=0.3)
+        self.assertIsNone(pipe.poll(now=0.69))
+        event = pipe.poll(now=0.7)
+        self.assertIsNotNone(event)
+        self.assertEqual(event.text, full)
+
+    def test_significant_extension_restarts_delay(self):
+        pipe = self._pipeline(screen_stable_seconds=0.7, dedupe_window=10.0)
+        old = "The quick brown fox jumps over the lazy dog"
+        extended = old + " and runs away into the forest"
+        pipe.ingest(TextEvent(text=old, source=SOURCE_SCREEN), now=0.0)
+        pipe.ingest(TextEvent(text=extended, source=SOURCE_SCREEN), now=0.5)
+        self.assertIsNone(pipe.poll(now=0.8), "существенное удлинение — ещё набор")
+        event = pipe.poll(now=1.2)
+        self.assertIsNotNone(event)
+        self.assertEqual(event.text, extended)
+
+
+class SameUtteranceKeyTests(unittest.TestCase):
+    def test_ocr_tail_noise_is_same(self):
+        first = cleaning.text_key("", "\"But in this case, by 'unknown' ...\"O Rintaro")
+        second = cleaning.text_key("", "\"But in this case, by 'unknown'...\"C Rintaro")
+        third = cleaning.text_key("", "\"But in this case, by 'unknown' ...\"U Rintaro")
+        self.assertTrue(cleaning.same_utterance_key(first, second))
+        self.assertTrue(cleaning.same_utterance_key(first, third))
+
+    def test_truncated_tail_is_same(self):
+        full = cleaning.text_key("", 'Hey, Mayuri. Can I use these paper cups?"O')
+        short = cleaning.text_key("", "Hey, Mayuri. Can I use these paper")
+        self.assertTrue(cleaning.same_utterance_key(full, short))
+
+    def test_different_lines_are_not_same(self):
+        first = cleaning.text_key("", "Hey, Mayuri. Can I use these paper cups?")
+        second = cleaning.text_key("", "Sure, take as many as you want.")
+        self.assertFalse(cleaning.same_utterance_key(first, second))
+
+    def test_short_lines_require_exact_match(self):
+        self.assertTrue(cleaning.same_utterance_key("yes", "yes"))
+        self.assertFalse(cleaning.same_utterance_key("yes", "no"))
+        self.assertFalse(cleaning.same_utterance_key("no", "now"))
+
 
 class HookSettingsTests(unittest.TestCase):
     def test_defaults(self):

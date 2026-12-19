@@ -391,6 +391,37 @@ class ScreenSourceTests(ScreenSourceTestBase):
         self.assertEqual(source.poll(), [])
         self.assertEqual(len(self.ocr.images), 2, "OCR должен был отработать второй кадр")
 
+    def test_ocr_flicker_variants_are_not_emitted(self):
+        full = 'Hey, Mayuri. Can I use these paper cups?"O'
+        short = "Hey, Mayuri. Can I use these paper"
+        upper = 'Hey, Mayuri. Can I use these paper CUPS?"O'
+        new_line = "Sure, take as many as you want."
+        source = self.make_source(results=[full, short, upper, new_line])
+        source.start()
+        self.assertEqual([event.text for event in source.poll()], [full])
+        self.clock.advance(0.7)
+        self.assertEqual(source.poll(), [], "обрезанный хвост — та же реплика")
+        self.clock.advance(0.7)
+        self.assertEqual(source.poll(), [], "другой регистр — та же реплика")
+        self.clock.advance(0.7)
+        self.assertEqual([event.text for event in source.poll()], [new_line])
+        self.assertEqual(len(self.ocr.images), 4)
+
+    def test_ocr_speaker_tail_noise_is_not_emitted(self):
+        first = "\"But in this case, by 'unknown' ...\"O Rintaro"
+        second = "\"But in this case, by 'unknown'...\"C Rintaro"
+        third = "\"But in this case, by 'unknown' ...\"U Rintaro"
+        new_line = "Hey, Mayuri. Can I use these paper cups?"
+        source = self.make_source(results=[first, second, third, new_line])
+        source.start()
+        self.assertEqual([event.text for event in source.poll()], [first])
+        self.clock.advance(0.7)
+        self.assertEqual(source.poll(), [], "OCR поменял букву в хвосте имени")
+        self.clock.advance(0.7)
+        self.assertEqual(source.poll(), [], "OCR снова поменял хвост имени")
+        self.clock.advance(0.7)
+        self.assertEqual([event.text for event in source.poll()], [new_line])
+
     def test_interval_gating(self):
         source = self.make_source(results=["Hello", "Hello", "World"])
         source.start()
