@@ -1015,14 +1015,11 @@ class Overlay:
         content_top = _PAD_Y + 18
         bottom_limit = card_h - _PAD_Y
 
-        # В режиме «поверх текста» область обычно большая: увеличиваем шрифт,
-        # чтобы перевод занимал её, а не терялся мелкой карточкой. Для статусов
-        # оставляем базовый размер и при необходимости уменьшаем ниже.
-        if self._mode == "translation":
-            auto_size = int(round(min(card_h, 900) * 0.10))
-            font_size = max(11, min(40, max(self._font_size, auto_size)))
-        else:
-            font_size = self._font_size
+        # Размер текста задаёт пользователь («Оформление» → «Размер текста»,
+        # 11..40 px). В режиме «поверх текста» он не подменяется авторазмером:
+        # иначе ползунок не влиял бы на перевод, пока не превысит auto-значение.
+        # Если текст не помещается в область, ниже сработает автоуменьшение.
+        font_size = max(11, min(40, self._font_size))
         min_font = 11
         show_source = bool(
             self._mode == "translation" and self._show_source and self._source

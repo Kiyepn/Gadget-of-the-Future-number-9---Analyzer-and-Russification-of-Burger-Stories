@@ -249,7 +249,10 @@ class OverlayTests(unittest.TestCase):
         info = overlay.debug_hwnd_info()
         self.assertTrue(info["region_mode"], "режим поверх текста не включился")
         self.assertEqual(info["auto_hide_ms"], 0, "перевод поверх текста не должен гаснуть")
-        self.assertGreaterEqual(info["font_size"], 20, "шрифт не увеличен под область")
+        self.assertEqual(
+            info["font_size"], 14,
+            "размер текста должен браться из настройки, а не из авторазмера",
+        )
         self.assertIsNotNone(info["tk_screen"])
         self.assertIsNotNone(info["physical_screen"])
         fx = info["tk_screen"][0] / info["physical_screen"][0]
@@ -288,6 +291,26 @@ class OverlayTests(unittest.TestCase):
         self.assertFalse(info["region_mode"])
         self.assertIsNone(info["region_tk"])
         self.assertGreater(info["card_height"], 0)
+
+    def test_region_font_size_follows_user_setting_live(self):
+        """Ползунок «Размер текста» должен менять перевод в режиме поверх текста."""
+        overlay = self._start(
+            overlay_position="region", hook_screen_region=[100, 100, 1200, 500],
+            overlay_duration=30, overlay_font_size=14,
+        )
+        overlay.show_translation("Hello.", "Привет.")
+        time.sleep(0.4)
+        info = overlay.debug_hwnd_info()
+        self.assertTrue(info["region_mode"])
+        self.assertEqual(info["font_size"], 14)
+        for size in (30, 40, 18):
+            overlay.update_config({"overlay_font_size": size})
+            time.sleep(0.4)
+            info = overlay.debug_hwnd_info()
+            self.assertEqual(
+                info["font_size"], size,
+                f"размер перевода не изменился на {size}px",
+            )
 
     def test_update_config_switches_to_region_live(self):
         overlay = self._start(
