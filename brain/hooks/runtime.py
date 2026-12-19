@@ -1,0 +1,266 @@
+# brain/hooks/runtime.py
+"""Сборка hook-источников по настройкам (для main.py и тестов).
+
+Порядок источников в списке = приоритет при одновременной выдаче: последний
+обработанный кандидат побеждает в пределах задержки склейки. Поэтому
+Ren'Py-мод (самый точный источник, знает говорящего) идёт последним.
+"""
+
+from __future__ import annotations
+
+import logging
+from dataclasses import dataclass, field
+
+from .base import SOURCE_LABELS
+from .cleaning import CleaningConfig, CleaningPipeline
+from .manager import HookManager
+
+log = logging.getLogger(__name__)
+
+DEFAULT_HOOK_SOURCES_ORDER = ("clipboard", "screen", "renpy")
+
+
+def is_hook_mode(settings):
+    """True, если выбран hook-режим (по умолчанию — он)."""
+    mode = str((settings or {}).get("capture_mode") or "hook").strip().lower()
+    return mode != "screenshot"
+
+
+def describe_sources(labels):
+    labels = [label for label in (labels or []) if label]
+    return ", ".join(labels) if labels else "нет"
+
+
+@dataclass
+class HookRuntime:
+    """Результат сборки: менеджер, подписи активных источников и ошибки."""
+
+    manager: HookManager
+    source_labels: list = field(default_factory=list)
+    errors: list = field(default_factory=list)
+
+    def start(self):
+        """Запускает источники; ошибки старта добавляет в ``errors``."""
+        failed = self.manager.start()
+        for source in failed:
+            label = getattr(source, "name", None) or getattr(source, "source", None) or "?"
+            message = f"источник «{label}» не запустился"
+            if message not in self.errors:
+                self.errors.append(message)
+        return list(self.errors)
+
+    def close(self):
+        self.manager.stop()
+
+
+def _load_renpy_state(loader=None):
+    if loader is not None:
+        try:
+            return loader()
+        except Exception:
+            log.exception("Не удалось прочитать состояние Ren'Py-хука")
+            return None
+    try:
+        from .renpy_mod import load_state
+    except Exception:
+        log.debug("Модуль Ren'Py-хука недоступен", exc_info=True)
+        return None
+    try:
+        return load_state()
+    except Exception:
+        log.exception("Не удалось прочитать состояние Ren'Py-хука")
+        return None
+
+
+def _installations(state):
+    if not isinstance(state, dict):
+        return []
+    items = state.get("installations")
+    if not isinstance(items, list):
+        return []
+    return [item for item in items if isinstance(item, dict)]
+
+
+def build_hook_manager(
+    settings,
+    ocr=None,
+    clock=None,
+    logger=None,
+    *,
+    load_state=None,
+    server_cls=None,
+    clipboard_cls=None,
+    screen_cls=None,
+    region_normalizer=None,
+    overlay_bounds=None,
+    mask_rects=None,
+    window_rects_finder=None,
+):
+    """Собирает HookManager из настроек. Не запускает источники (см. start())."""
+    settings = dict(settings or {})
+    errors = []
+    sources = []
+    labels = []
+
+    state = _load_renpy_state(load_state)
+    installations = _installations(state)
+
+    # --- 1. Буфер обмена (только при явном включении) ---
+    if bool(settings.get("hook_clipboard_enabled")):
+        target = str(settings.get("hook_clipboard_process") or "").strip()
+        if not target and installations:
+            target = str(installations[0].get("exe_name") or "").strip()
+        try:
+            if clipboard_cls is None:
+                from .clipboard import ClipboardSource as clipboard_cls
+            source = clipboard_cls(target_process=target)
+            sources.append(source)
+            labels.append(SOURCE_LABELS["clipboard"])
+        except Exception as exc:
+            log.exception("Не удалось создать источник «буфер обмена»")
+            errors.append(f"буфер обмена: {exc}")
+
+    # --- 2. Авто-OCR области экрана ---
+    if bool(settings.get("hook_screen_enabled")):
+        region = settings.get("hook_screen_region")
+        normalizer = region_normalizer
+        if normalizer is None:
+            try:
+                from .screen import normalize_region as normalizer
+            except Exception as exc:
+                log.exception("Не удалось загрузить модуль авто-OCR области")
+                normalizer = None
+                errors.append(f"авто-OCR области: {exc}")
+        region = normalizer(region) if normalizer is not None else None
+        selected_region = region
+        exes = [
+            str(item.get("exe_name") or "")
+            for item in installations if isinstance(item, dict)
+        ] if installations else []
+        clip_region_to_game = None
+        game_window_visible = None
+        if region is not None and installations:
+            # Если Ren'Py-игра запущена, ограничиваем область её окном: так в
+            # OCR не попадут рабочий стол/панель задач/чужие окна, даже если
+            # пользователь выделил полосу шире игры.
+            try:
+                from .screen import clip_region_to_game, game_window_visible
+            except Exception:
+                clip_region_to_game = None
+                game_window_visible = None
+            if clip_region_to_game is not None and any(exes):
+                clipped, game_rect, found = clip_region_to_game(
+                    region, exes, finder=window_rects_finder
+                )
+                if found:
+                    if clipped is None:
+                        errors.append(
+                            "авто-OCR области: выделенная область не пересекается "
+                            "с окном игры — выдели область внутри окна игры"
+                        )
+                        region = None
+                    else:
+                        if clipped != region:
+                            log.info(
+                                "Авто-OCR: область ограничена окном игры %s: %s",
+                                ", ".join(exe for exe in exes if exe),
+                                clipped,
+                            )
+                        region = clipped
+                else:
+                    log.debug(
+                        "Авто-OCR: видимое окно игры не найдено — область "
+                        "используется как выбрана."
+                    )
+        if region is None:
+            if not any("авто-OCR области" in err for err in errors):
+                errors.append("авто-OCR области: область экрана не выбрана")
+        elif ocr is None:
+            errors.append("авто-OCR области: OCR недоступен")
+        else:
+            try:
+                if screen_cls is None:
+                    from .screen import ScreenRegionSource as screen_cls
+                interval = settings.get("hook_screen_interval", 0.7)
+                kwargs = {"interval": interval}
+                mask_provider = None
+                if overlay_bounds is not None or mask_rects is not None:
+                    def mask_provider():
+                        rects = []
+                        if overlay_bounds is not None:
+                            try:
+                                bounds = overlay_bounds()
+                            except Exception:
+                                bounds = None
+                            if bounds:
+                                rects.append(bounds)
+                        if mask_rects is not None:
+                            try:
+                                rects.extend(mask_rects() or [])
+                            except Exception:
+                                pass
+                        return rects
+                if mask_provider is not None:
+                    # Авто-OCR маскирует карточку перевода и окна нашей
+                    # оболочки (лаунчер, панель задач): иначе они попадают в
+                    # кадр и переводятся по кругу.
+                    kwargs["mask_provider"] = mask_provider
+                if (
+                    selected_region is not None
+                    and exes
+                    and clip_region_to_game is not None
+                ):
+                    def region_provider(_base=selected_region, _exes=exes):
+                        # На каждом кадре: если окно игры найдено — ограничиваем
+                        # область им; если игра ещё не запущена — оставляем
+                        # выбранную область как есть. Так OCR подхватит игру,
+                        # даже если её запустили после переводчика.
+                        clipped, _rect, found = clip_region_to_game(
+                            _base, _exes, finder=window_rects_finder
+                        )
+                        if found and clipped is None:
+                            return None
+                        return clipped or _base
+                    kwargs["region_provider"] = region_provider
+                    if game_window_visible is not None:
+                        def visibility_check(_base=selected_region, _exes=exes):
+                            # Пока окно игры перекрыто чужим окном (лаунчер,
+                            # браузер, рабочий стол), OCR пропускает кадры.
+                            return game_window_visible(
+                                _base, _exes, finder=window_rects_finder
+                            )
+                        kwargs["visibility_check"] = visibility_check
+                source = screen_cls(region, ocr, **kwargs)
+                sources.append(source)
+                labels.append(SOURCE_LABELS["screen"])
+            except Exception as exc:
+                log.exception("Не удалось создать источник «авто-OCR области»")
+                errors.append(f"авто-OCR области: {exc}")
+
+    # --- 3. Ren'Py-хук (если установлен в игру) ---
+    if bool(settings.get("hook_renpy_enabled", True)):
+        token = str((state or {}).get("token") or "")
+        try:
+            port = int((state or {}).get("port") or 0)
+        except (TypeError, ValueError):
+            port = 0
+        if installations and token and port:
+            try:
+                if server_cls is None:
+                    from .renpy_server import RenpyHookServer as server_cls
+                source = server_cls(token, port)
+                sources.append(source)
+                labels.append(SOURCE_LABELS["renpy"])
+            except Exception as exc:
+                log.exception("Не удалось создать источник «Ren'Py-хук»")
+                errors.append(f"Ren'Py-хук: {exc}")
+        else:
+            log.info(
+                "Ren'Py-хук не установлен (нет данных установки) — источник пропущен."
+            )
+
+    pipeline = CleaningPipeline(CleaningConfig.from_settings(settings), clock=clock)
+    manager = HookManager(
+        sources, pipeline=pipeline, clock=clock, logger=logger
+    )
+    return HookRuntime(manager=manager, source_labels=labels, errors=errors)

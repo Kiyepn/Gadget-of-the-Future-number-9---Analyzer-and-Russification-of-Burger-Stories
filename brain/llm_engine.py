@@ -231,8 +231,13 @@ def _format_speaker_card(name, card):
     return "\n".join(lines)
 
 
-def _build_translation_prompt(text):
-    """Собирает системную и пользовательскую части промпта перевода."""
+def _build_translation_prompt(text, speaker=None):
+    """Собирает системную и пользовательскую части промпта перевода.
+
+    ``speaker`` — имя говорящего, если источник текста знает его точно
+    (Ren'Py-хук присылает имя отдельным полем). Для OCR/буфера имя по-прежнему
+    определяется по префиксу «Имя:» в самой строке.
+    """
     # Карточки читаем один раз на кадр: их используют и блок говорящего, и лор.
     characters = load_characters()
 
@@ -241,7 +246,7 @@ def _build_translation_prompt(text):
     glossary = format_glossary_for_prompt()
     web_context = _get_web_context(text)
 
-    speaker = speaker_from_text(text)
+    speaker = str(speaker or "").strip() or speaker_from_text(text)
     card = (
         get_character_card(speaker, characters)
         if speaker
@@ -370,7 +375,7 @@ def _wait_for_idle(poll=0.05, max_wait=None):
         time.sleep(min(max(poll, 0.01), max(idle_seconds - waited, 0.01)))
 
 
-def translate(text, provider=None, settings=None, system_prompt=None):
+def translate(text, provider=None, settings=None, system_prompt=None, speaker=None):
     """Единая точка входа перевода — для Ollama, DeepSeek и любого нового провайдера.
 
     ``provider`` — готовый OpenAICompatibleProvider. main.py создаёт его один раз
@@ -402,7 +407,7 @@ def translate(text, provider=None, settings=None, system_prompt=None):
             return f"[Ошибка: {exc}]"
 
     try:
-        system, user = _build_translation_prompt(text)
+        system, user = _build_translation_prompt(text, speaker=speaker)
         if system_prompt:
             system = system_prompt
 

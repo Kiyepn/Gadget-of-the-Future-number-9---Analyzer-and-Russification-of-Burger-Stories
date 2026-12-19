@@ -1,5 +1,5 @@
 ﻿# build.ps1
-# Сборка «Гаджет Будущего» v1.6.1 (Lightweight) в .exe (--onedir).
+# Сборка «Гаджет Будущего» v1.7.0 (Lightweight) в .exe (--onedir).
 #
 # Запускается через build.bat (ASCII-обёртка). Логика внутри PowerShell, а не
 # cmd, по важной причине: cmd.exe разбирает .bat в текущей кодовой странице
@@ -37,7 +37,7 @@ try {
 }
 
 $AppName = "GadgetOfTheFuture"
-$Version = "v1.6.1"
+$Version = "v1.7.0"
 $SizeLimitMb = 100
 
 function Stop-WithError([string]$Message) {
@@ -48,6 +48,35 @@ function Stop-WithError([string]$Message) {
         try { $null = Read-Host "Нажмите Enter, чтобы закрыть окно" } catch { }
     }
     exit 1
+}
+
+# --- Python 3 -----------------------------------------------------------------
+# На Windows «python» может вести на заглушку Microsoft Store (App Execution
+# Alias) или отсутствовать в PATH, даже когда Python установлен. Ищем рабочий
+# интерпретатор: GADGET_PYTHON, затем python из PATH и типовые места установки.
+function Resolve-Python {
+    $candidates = @()
+    if ($env:GADGET_PYTHON) { $candidates += $env:GADGET_PYTHON }
+    $cmd = Get-Command python -ErrorAction SilentlyContinue
+    if ($cmd -and $cmd.Source) { $candidates += $cmd.Source }
+    $candidates += @(
+        (Join-Path $env:LOCALAPPDATA "Python\bin\python.exe"),
+        (Join-Path $env:LOCALAPPDATA "Python\pythoncore-3.14-64\python.exe"),
+        (Join-Path $env:LOCALAPPDATA "Programs\Python\Python313\python.exe"),
+        (Join-Path $env:LOCALAPPDATA "Programs\Python\Python312\python.exe"),
+        "C:\Python313\python.exe",
+        "C:\Python312\python.exe"
+    )
+    foreach ($candidate in $candidates) {
+        if (-not (Test-Path -LiteralPath $candidate -PathType Leaf)) { continue }
+        try {
+            $major = & $candidate -c "import sys; print(sys.version_info[0])" 2>$null
+            if ($LASTEXITCODE -eq 0 -and "$major".Trim() -eq "3") {
+                return $candidate
+            }
+        } catch { }
+    }
+    return $null
 }
 
 # --- Проверка корня проекта --------------------------------------------------
@@ -61,6 +90,11 @@ try {
     }
 } catch {
     $Root = $null
+}
+
+$Python = Resolve-Python
+if (-not $Python) {
+    Stop-WithError "Python 3 не найден. Установи Python 3 или задай переменную GADGET_PYTHON с путём к python.exe."
 }
 if (-not $Root -or -not (Test-Path -LiteralPath $Root -PathType Container)) {
     Stop-WithError "Не удалось определить каталог проекта (запускайте через build.bat)."
@@ -90,7 +124,7 @@ Write-Host "============================================================" -Foreg
 
 # --- [1/5] PyInstaller -------------------------------------------------------
 Write-Step "[1/5] Устанавливаю PyInstaller..."
-& python -m pip install --upgrade --disable-pip-version-check pyinstaller
+& $Python -m pip install --upgrade --disable-pip-version-check pyinstaller
 if ($LASTEXITCODE -ne 0) {
     Stop-WithError "Не удалось установить PyInstaller."
 }
@@ -98,7 +132,7 @@ Write-Ok "PyInstaller готов."
 
 # --- [2/5] Предполётная проверка зависимостей --------------------------------
 Write-Step "[2/5] Проверяю, что зависимости для Windows OCR на месте..."
-& python -c "import PIL, customtkinter, winrt.windows.media.ocr, winrt.windows.graphics.imaging, winrt.windows.storage.streams, winrt.windows.globalization; print('deps ok')"
+& $Python -c "import PIL, customtkinter, winrt.windows.media.ocr, winrt.windows.graphics.imaging, winrt.windows.storage.streams, winrt.windows.globalization; print('deps ok')"
 if ($LASTEXITCODE -ne 0) {
     Stop-WithError "Не все зависимости установлены. Выполните: python -m pip install -r requirements.txt"
 }
@@ -193,6 +227,10 @@ $pyInstallerArgs = @(
     "--collect-all", "customtkinter"
     "--collect-all", "winrt"
     "--collect-all", "pynput"
+    # v1.7.0: hook-пакет собирается целиком — часть модулей импортируется
+    # лениво (renpy_mod, renpy_server, region_select), и без этого PyInstaller
+    # мог их не увидеть.
+    "--collect-submodules", "brain.hooks"
 
     "--hidden-import", "main"
     "--hidden-import", "winrt.windows.media.ocr"
@@ -217,7 +255,7 @@ $pyInstallerArgs = @(
     "gui_launcher.py"
 )
 
-& python -m PyInstaller @pyInstallerArgs
+& $Python -m PyInstaller @pyInstallerArgs
 if ($LASTEXITCODE -ne 0) {
     Stop-WithError "Сборка завершилась с ошибкой. Смотри вывод выше."
 }
@@ -368,7 +406,7 @@ Write-Host ""
 Write-Host " Дальнейшие шаги:" -ForegroundColor Gray
 Write-Host "   1. Проверь, что переводчик запускается БЕЗ прав администратора."
 Write-Host "   2. Убедись, что ZIP меньше $SizeLimitMb МБ и оверлей работает."
-Write-Host "   3. Публиковать не нужно: это локальные багфиксы 1.5.1."
+Write-Host "   3. Публикация — только по команде пользователя."
 Write-Host "============================================================" -ForegroundColor DarkGray
 
 if ($Host.Name -eq "ConsoleHost" -and [Environment]::UserInteractive) {

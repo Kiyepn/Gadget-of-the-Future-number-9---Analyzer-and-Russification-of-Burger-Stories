@@ -1,7 +1,23 @@
 # gui_launcher.py
-"""Графический лаунчер «Гаджет Будущего» v1.5.1.
+"""Графический лаунчер «Гаджет Будущего» v1.7.0.
 
-Что изменилось в v1.5.1 (багфиксы после релиза 1.5.0):
+Что изменилось в v1.7.0 (режим захвата текста):
+
+* **Карточка «Захват текста».** Пользователь выбирает, как переводчик получает
+  текст: «Хуки (рекомендовано)» — Ren'Py-мод, буфер обмена и авто-OCR области
+  подхватывают реплики сами, или классический «Win+Shift+S». В режиме хуков
+  Win+Shift+S остаётся запасным вариантом.
+* **Ren'Py-хук из лаунчера.** Кнопки «Установить в игру…» и «Удалить хук»:
+  мод ставится в папку game/ выбранной игры с резервной копией исходных
+  файлов; при удалении файлы игры восстанавливаются из бэкапа.
+* **Буфер обмена.** Явное включение захвата (в Ren'Py — Shift+C) с защитой по
+  процессу игры: текст из других приложений игнорируется.
+* **Авто-OCR области экрана.** Кнопка «Выбрать область…» запускает отдельный
+  процесс ``main.py --select-region``; выбранная область сохраняется в
+  настройках и используется переводчиком в режиме хуков.
+* **Статус запуска** зависит от выбранного режима (см. launch_status_text).
+
+Что было раньше (v1.5.1):
 
 * **Проверка Ollama.** При старте и при выборе «Ollama (локально)» лаунчер
   проверяет CLI (`shutil.which`) и сервис (`http://127.0.0.1:11434`). Если
@@ -44,8 +60,10 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 # Собранный .exe — это лаунчер. Чтобы флаги переводчика работали и в нём,
 # передаём их main.py: --run-translator (запуск переводчика), --overlay-test
-# (проверка оверлея) и --no-overlay.
-_DELEGATED_FLAGS = ("--run-translator", "--overlay-test", "--no-overlay")
+# (проверка оверлея), --no-overlay и --select-region (выбор области авто-OCR).
+_DELEGATED_FLAGS = (
+    "--run-translator", "--overlay-test", "--no-overlay", "--select-region",
+)
 if any(flag in sys.argv for flag in _DELEGATED_FLAGS):
     import main  # noqa: E402
 
@@ -61,7 +79,7 @@ except ImportError:
     sys.exit(1)
 
 from brain.logging_setup import log_file_path, setup_logging
-from brain.paths import app_root, data_location_hint
+from brain.paths import app_root, data_file, data_location_hint
 from brain.settings import LAUNCHER_THEMES, load_settings, save_settings
 from brain.version import __version__
 
@@ -429,6 +447,171 @@ POSITION_LABELS = {
 }
 POSITION_KEYS = {v: k for k, v in POSITION_LABELS.items()}
 
+# --- захват текста (v1.7.0) -------------------------------------------------
+# Подписи сегментированной кнопки и обратное соответствие. Значения совпадают
+# с capture_mode в brain/settings.py: "hook" | "screenshot".
+CAPTURE_MODE_LABELS = {
+    "Хуки (рекомендовано)": "hook",
+    "Win+Shift+S": "screenshot",
+}
+CAPTURE_MODE_KEYS = {v: k for k, v in CAPTURE_MODE_LABELS.items()}
+
+CAPTURE_HINTS = {
+    "hook": (
+        "Хуки сами подхватывают текст: Ren'Py-мод (рекомендуется), буфер обмена "
+        "(в игре Shift+C) или авто-OCR области. Win+Shift+S остаётся запасным вариантом."
+    ),
+    "screenshot": (
+        "Классический режим: Win+Shift+S → OCR → перевод. Хуки в этом режиме выключены."
+    ),
+}
+
+CLIPBOARD_HINT_OPEN = (
+    "Цель не задана: принимается текст из любого приложения, кроме самого гаджета; "
+    "ссылки/код/русский текст отбрасываются. В Ren'Py нажми Shift+C в игре один "
+    "раз — после этого реплики начнут копироваться в буфер."
+)
+
+
+def launch_status_text(settings):
+    """Текст статуса после запуска переводчика — зависит от режима захвата."""
+    settings = settings if isinstance(settings, dict) else {}
+    mode = str(settings.get("capture_mode") or "hook").strip().lower()
+    if mode == "screenshot":
+        return (
+            "Переводчик запущен БЕЗ прав администратора. Win+Shift+S — скриншот, "
+            "F6 — повторить перевод, F7 — скрыть оверлей, F8 — пауза, F9 — очистить память."
+        )
+    parts = [
+        "Переводчик запущен БЕЗ прав администратора. Хук-режим: Ren'Py-хук / "
+        "буфер обмена / авто-OCR подхватывают текст сами."
+    ]
+    if settings.get("hook_clipboard_enabled"):
+        parts.append("Для буфера нажми Shift+C в игре один раз.")
+    if settings.get("hook_screen_enabled"):
+        parts.append(
+            "Авто-OCR читает только окно игры — подними игру на передний план."
+        )
+    parts.append(
+        "Win+Shift+S — запасной вариант. F6 — повторить, F7 — скрыть, "
+        "F8 — пауза, F9 — очистить память."
+    )
+    return " ".join(parts)
+
+
+def _region_values(region):
+    """Проверенная область ``(x, y, w, h)`` или None.
+
+    Границы те же, что в brain/settings._sanitize_region и brain/hooks/screen.py:
+    так подпись в лаунчере не разойдётся с тем, что реально сохранит settings.
+    """
+    if not isinstance(region, (list, tuple)) or len(region) != 4:
+        return None
+    if any(isinstance(value, bool) for value in region):
+        return None
+    try:
+        x, y, width, height = (int(value) for value in region)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if abs(x) > 20000 or abs(y) > 20000:
+        return None
+    if width < 16 or height < 16 or width > 20000 or height > 20000:
+        return None
+    return x, y, width, height
+
+
+def format_region(region):
+    """Область авто-OCR для интерфейса: «800×240 в (100, 700)» / «не выбрана»."""
+    values = _region_values(region)
+    if values is None:
+        return "не выбрана"
+    x, y, width, height = values
+    return f"{width}×{height} в ({x}, {y})"
+
+
+def _short_renpy_version(value):
+    """«8.5.2.26010301» -> «8.5.2»; «неизвестно»/пусто -> «»."""
+    text = str(value or "").strip()
+    if not text or text.lower() in ("неизвестно", "unknown", "none", "?"):
+        return ""
+    parts = text.split(".")
+    if len(parts) >= 3 and all(part.isdigit() for part in parts[:3]):
+        return ".".join(parts[:3])
+    return text
+
+
+def _games_word(count):
+    """Склонение слова «игра» для числа установленных игр."""
+    count = abs(int(count))
+    if count % 10 == 1 and count % 100 != 11:
+        return "игра"
+    if 2 <= count % 10 <= 4 and not 12 <= count % 100 <= 14:
+        return "игры"
+    return "игр"
+
+
+def hook_status_text(installations):
+    """Строка статуса Ren'Py-хука по списку установок (см. installed_games())."""
+    games = [item for item in (installations or []) if isinstance(item, dict)]
+    if not games:
+        return "Ren'Py-хук: не установлен"
+    names = []
+    for item in games:
+        name = str(item.get("exe_name") or "").strip()
+        if not name:
+            game_dir = str(item.get("game_dir") or "").strip()
+            name = os.path.basename(game_dir.rstrip("\\/")) if game_dir else ""
+        if name and name not in names:
+            names.append(name)
+    if not names:
+        names = ["игра"]
+    if len(games) == 1:
+        version = _short_renpy_version(games[0].get("renpy_version"))
+        suffix = f" (Ren'Py {version})" if version else ""
+        return f"Ren'Py-хук: установлен — {names[0]}{suffix}"
+    return (
+        f"Ren'Py-хук: установлен — {', '.join(names)} "
+        f"({len(games)} {_games_word(len(games))})"
+    )
+
+
+def clipboard_target_hint_text(target):
+    """Подсказка о защите буфера обмена для выбранной цели (exe игры)."""
+    target = str(target or "").strip()
+    if target:
+        return (
+            f"Защита: только текст из процесса {target}. Чужие данные игнорируются. "
+            f"Чтобы игра копировала реплики, нажми в ней Shift+C один раз "
+            f"(появится «Clipboard voicing enabled»)."
+        )
+    return CLIPBOARD_HINT_OPEN
+
+
+def _self_attr(owner, name, default=None):
+    """Безопасное чтение атрибута экземпляра для виджетов лаунчера.
+
+    У Tk/CustomTkinter-виджетов ``getattr(self, "имя", None)`` для отсутствующего
+    атрибута уходит в ``tkinter.Misc.__getattr__`` и может зациклиться, если окно
+    ещё не создано. Все виджеты и переменные лаунчер хранит в ``__dict__``
+    экземпляра, поэтому смотрим только туда — это работает и для тестовых
+    заглушек, и для недостроенного окна.
+    """
+    try:
+        return owner.__dict__.get(name, default)
+    except AttributeError:
+        return default
+
+
+def _log_to(owner, level, message, *args, **kwargs):
+    """Пишет в self.log, если он есть: у тестовых заглушек логгера может не быть."""
+    logger = _self_attr(owner, "log")
+    if logger is None:
+        return
+    try:
+        getattr(logger, level, logger.info)(message, *args, **kwargs)
+    except Exception:
+        pass
+
 
 def _is_windows():
     return os.name == "nt"
@@ -459,6 +642,10 @@ class TranslatorLauncher(ctk.CTk):
         self._test_process = None
         self._persist_job = None
         self._log_sig = None
+        # --- захват текста (v1.7.0): выбор области и установленный Ren'Py-хук ---
+        self._region_selecting = False
+        self._region_proc = None
+        self._hook_installations = []
 
         # --- состояние проверки Ollama и загрузки модели ---
         self._ollama_state = None       # {"cli": bool, "api": bool, "version": str}
@@ -548,6 +735,7 @@ class TranslatorLauncher(ctk.CTk):
         self.body.pack(fill="both", expand=True, padx=16, pady=(4, 0))
 
         self._build_provider_card()
+        self._build_capture_card()
         self._build_download_card()
         self._build_overlay_card()
         self._build_data_card()
@@ -718,6 +906,146 @@ class TranslatorLauncher(ctk.CTk):
             wraplength=520, justify="left",
         )
         self.hint.pack(fill="x", padx=20, pady=(0, 14))
+
+    # ---------------------------------------------------- карточка «Захват текста»
+    def _build_capture_card(self):
+        """Карточка v1.7.0: режим захвата, Ren'Py-хук, буфер обмена, авто-OCR."""
+        card = self._card("Захват текста")
+        self._capture_card = card
+
+        ctk.CTkLabel(
+            card, text="Режим захвата", font=ctk.CTkFont(size=12), text_color=MUTED,
+        ).pack(anchor="w", padx=20, pady=(0, 4))
+
+        self.capture_mode_seg = ctk.CTkSegmentedButton(
+            card,
+            values=list(CAPTURE_MODE_LABELS.keys()),
+            command=self._on_capture_mode_changed,
+            fg_color=BG,
+            selected_color=ACCENT,
+            selected_hover_color=ACCENT_HOVER,
+            unselected_color=BG,
+            unselected_hover_color="#2a2a3a",
+            text_color=TEXT,
+            font=ctk.CTkFont(size=13),
+        )
+        self.capture_mode_seg.pack(fill="x", padx=20)
+
+        self.capture_hint = ctk.CTkLabel(
+            card, text=CAPTURE_HINTS["hook"], font=ctk.CTkFont(size=11),
+            text_color=MUTED, wraplength=520, justify="left",
+        )
+        self.capture_hint.pack(fill="x", padx=20, pady=(8, 0))
+
+        self._capture_divider(card)
+
+        # --- Ren'Py-хук: установка в игру с резервной копией файлов ---
+        self.hook_status_label = ctk.CTkLabel(
+            card, text=hook_status_text([]), font=ctk.CTkFont(size=12),
+            text_color=MUTED, anchor="w", justify="left", wraplength=520,
+        )
+        self.hook_status_label.pack(fill="x", padx=20)
+
+        hook_buttons = ctk.CTkFrame(card, fg_color="transparent")
+        hook_buttons.pack(fill="x", padx=20, pady=(8, 4))
+        self.hook_install_btn = ctk.CTkButton(
+            hook_buttons, text="Установить в игру…", command=self._install_renpy_hook,
+            height=30, corner_radius=8, width=170,
+            fg_color="#2a2a3a", hover_color="#3a3a4c",
+            font=ctk.CTkFont(size=12), text_color=TEXT,
+        )
+        self.hook_install_btn.pack(side="left")
+        self.hook_uninstall_btn = ctk.CTkButton(
+            hook_buttons, text="Удалить хук", command=self._uninstall_renpy_hook,
+            height=30, corner_radius=8, width=130,
+            fg_color="#2a2a3a", hover_color="#3a3a4c",
+            font=ctk.CTkFont(size=12), text_color=TEXT, state="disabled",
+        )
+        self.hook_uninstall_btn.pack(side="left", padx=(8, 0))
+
+        ctk.CTkLabel(
+            card,
+            text=(
+                "Мод ставится в папку game/ выбранной игры; при удалении исходные "
+                "файлы восстанавливаются из резервной копии."
+            ),
+            font=ctk.CTkFont(size=11), text_color=MUTED,
+            wraplength=520, justify="left",
+        ).pack(fill="x", padx=20, pady=(0, 4))
+
+        self._capture_divider(card)
+
+        # --- буфер обмена (Ren'Py Shift+C) с защитой по процессу игры ---
+        self.clipboard_hook_var = ctk.BooleanVar(value=False)
+        ctk.CTkCheckBox(
+            card, text="Ловить текст из буфера обмена (в Ren'Py: нажми Shift+C)",
+            variable=self.clipboard_hook_var, command=self._on_clipboard_toggle,
+            font=ctk.CTkFont(size=12), text_color=TEXT,
+            checkbox_width=16, checkbox_height=16,
+            fg_color=ACCENT, hover_color=ACCENT_HOVER,
+        ).pack(anchor="w", padx=20)
+        self.clipboard_target_hint = ctk.CTkLabel(
+            card, text="", font=ctk.CTkFont(size=11), text_color=MUTED,
+            wraplength=520, justify="left",
+        )
+        self.clipboard_target_hint.pack(fill="x", padx=20, pady=(4, 4))
+
+        self._capture_divider(card)
+
+        # --- авто-OCR выбранной области экрана ---
+        self.screen_hook_var = ctk.BooleanVar(value=False)
+        ctk.CTkCheckBox(
+            card, text="Авто-OCR области экрана",
+            variable=self.screen_hook_var, command=self._on_screen_toggle,
+            font=ctk.CTkFont(size=12), text_color=TEXT,
+            checkbox_width=16, checkbox_height=16,
+            fg_color=ACCENT, hover_color=ACCENT_HOVER,
+        ).pack(anchor="w", padx=20)
+
+        region_row = ctk.CTkFrame(card, fg_color="transparent")
+        region_row.pack(fill="x", padx=20, pady=(6, 4))
+        ctk.CTkLabel(
+            region_row, text="Область:", font=ctk.CTkFont(size=12), text_color=MUTED,
+        ).pack(side="left")
+        self.screen_region_label = ctk.CTkLabel(
+            region_row, text=format_region(None), font=ctk.CTkFont(size=12),
+            text_color=TEXT, anchor="w",
+        )
+        self.screen_region_label.pack(side="left", padx=(6, 8), fill="x", expand=True)
+
+        self.clear_region_btn = ctk.CTkButton(
+            region_row, text="Сбросить", command=self._clear_screen_region,
+            height=30, corner_radius=8, width=100,
+            fg_color="#2a2a3a", hover_color="#3a3a4c",
+            font=ctk.CTkFont(size=12), text_color=TEXT, state="disabled",
+        )
+        self.clear_region_btn.pack(side="right")
+        self.select_region_btn = ctk.CTkButton(
+            region_row, text="Выбрать область…", command=self._select_screen_region,
+            height=30, corner_radius=8, width=160,
+            fg_color="#2a2a3a", hover_color="#3a3a4c",
+            font=ctk.CTkFont(size=12), text_color=TEXT,
+        )
+        self.select_region_btn.pack(side="right", padx=(0, 8))
+
+        ctk.CTkLabel(
+            card,
+            text=(
+                "Выдели только область с диалогом внутри окна игры — переводчик сам "
+                "распознает её и покажет перевод. Лаунчер на время выбора "
+                "скрывается; лаунчер и панель задач в OCR маскируются. Работает "
+                "в режиме «Хуки»."
+            ),
+            font=ctk.CTkFont(size=11), text_color=MUTED,
+            wraplength=520, justify="left",
+        ).pack(fill="x", padx=20, pady=(0, 14))
+
+    @staticmethod
+    def _capture_divider(parent):
+        """Тонкая разделительная линия между блоками карточки захвата."""
+        ctk.CTkFrame(
+            parent, height=1, corner_radius=0, fg_color=CARD_BORDER,
+        ).pack(fill="x", padx=20, pady=(10, 10))
 
     # ------------------------------------------------- карточка «Оформление»
     def _build_overlay_card(self):
@@ -985,6 +1313,12 @@ class TranslatorLauncher(ctk.CTk):
 
         self.create_shortcut_var.set(bool(self.settings.get("create_shortcut", True)))
 
+        # Карточка «Захват текста»: режим, чекбоксы, область, статус Ren'Py-хука.
+        try:
+            self._apply_capture_settings_to_ui()
+        except Exception:
+            pass
+
         if _is_elevated():
             self._set_status(
                 "ВНИМАНИЕ: лаунчер запущен с правами администратора. Из-за UIPI "
@@ -1020,6 +1354,7 @@ class TranslatorLauncher(ctk.CTk):
         """Сохраняет настройки оверлея в settings.json (применяются на лету)."""
         merged = dict(self.settings)
         merged.update(self._overlay_settings())
+        merged.update(self._capture_settings())
         merged.update({
             "provider": self._provider(),
             "api_key": self.api_key_var.get().strip(),
@@ -1032,6 +1367,24 @@ class TranslatorLauncher(ctk.CTk):
             self.settings = save_settings(merged)
         except Exception as exc:
             self._set_status(f"Не удалось сохранить настройки: {exc}", kind="error")
+
+    def _store_settings(self, updates):
+        """Дописывает updates в self.settings и сохраняет файл.
+
+        Возвращает True при успехе; при ошибке сам показывает статус. Нужен для
+        операций с хуком и областью экрана: они меняют настройки не через виджеты,
+        а из кода (установка/удаление мода, выбор области), и не должны терять
+        уже сделанные правки UI — вызывающий код сначала зовёт _persist_overlay().
+        """
+        merged = dict(self.settings)
+        merged.update(updates or {})
+        try:
+            self.settings = save_settings(merged)
+            return True
+        except Exception as exc:
+            _log_to(self, "exception", "Не удалось сохранить настройки")
+            self._set_status(f"Не удалось сохранить настройки: {exc}", kind="error")
+            return False
 
     def _schedule_persist(self, delay_ms=450):
         """Отложенная запись настроек: слайдеры не должны писать файл на каждый пиксель."""
@@ -1104,6 +1457,737 @@ class TranslatorLauncher(ctk.CTk):
     def _set_status(self, text, kind="info"):
         color = {"ok": SUCCESS, "error": ERROR, "warn": WARN}.get(kind, MUTED)
         self.status.configure(text=text, text_color=color)
+
+    # ------------------------------------------------------- захват текста
+    def _process_running(self):
+        """True, если переводчик сейчас работает (процесс жив)."""
+        process = _self_attr(self, "process", None)
+        if process is None:
+            return False
+        try:
+            return process.poll() is None
+        except Exception:
+            return False
+
+    def _apply_capture_settings_to_ui(self):
+        """Переносит настройки захвата в виджеты карточки «Захват текста»."""
+        settings = _self_attr(self, "settings", None) or {}
+        mode = str(settings.get("capture_mode") or "hook").strip().lower()
+        if mode not in CAPTURE_MODE_KEYS:
+            mode = "hook"
+        seg = _self_attr(self, "capture_mode_seg", None)
+        if seg is not None:
+            try:
+                seg.set(CAPTURE_MODE_KEYS[mode])
+            except Exception:
+                pass
+        self._update_capture_hint()
+        for attr, key in (
+            ("clipboard_hook_var", "hook_clipboard_enabled"),
+            ("screen_hook_var", "hook_screen_enabled"),
+        ):
+            var = _self_attr(self, attr, None)
+            if var is None:
+                continue
+            try:
+                var.set(bool(settings.get(key, False)))
+            except Exception:
+                pass
+        self._update_region_label()
+        self._refresh_hook_status()
+
+    def _capture_mode(self):
+        """Текущий режим захвата: из сегментированной кнопки или из настроек."""
+        seg = _self_attr(self, "capture_mode_seg", None)
+        if seg is not None:
+            try:
+                label = seg.get()
+            except Exception:
+                label = None
+            if label in CAPTURE_MODE_LABELS:
+                return CAPTURE_MODE_LABELS[label]
+        settings = _self_attr(self, "settings", None) or {}
+        mode = str(settings.get("capture_mode") or "hook").strip().lower()
+        return mode if mode in CAPTURE_MODE_KEYS else "hook"
+
+    def _capture_settings(self):
+        """Настройки захвата из виджетов (добавляются в _persist_overlay).
+
+        Остальные hook-ключи (область, цель буфера, hook_renpy_enabled и
+        продвинутые тайминги) уже лежат в self.settings и сохраняются как есть.
+        """
+        settings = _self_attr(self, "settings", None) or {}
+        result = {"capture_mode": self._capture_mode()}
+        for attr, key in (
+            ("clipboard_hook_var", "hook_clipboard_enabled"),
+            ("screen_hook_var", "hook_screen_enabled"),
+        ):
+            var = _self_attr(self, attr, None)
+            value = None
+            if var is not None:
+                try:
+                    value = bool(var.get())
+                except Exception:
+                    value = None
+            if value is None:
+                value = bool(settings.get(key, False))
+            result[key] = value
+        return result
+
+    def _update_capture_hint(self):
+        """Подсказка под переключателем режима захвата."""
+        label = _self_attr(self, "capture_hint", None)
+        if label is None:
+            return
+        mode = self._capture_mode()
+        try:
+            label.configure(text=CAPTURE_HINTS.get(mode, CAPTURE_HINTS["hook"]))
+        except Exception:
+            pass
+
+    def _on_capture_mode_changed(self, label):
+        """Пользователь переключил «Хуки» / «Win+Shift+S»."""
+        mode = CAPTURE_MODE_LABELS.get(label)
+        if mode is None:
+            return
+        try:
+            self.settings["capture_mode"] = mode
+        except Exception:
+            pass
+        self._update_capture_hint()
+        self._schedule_persist()
+        if mode == "hook":
+            text = (
+                "Режим захвата: хуки. Ren'Py-мод, буфер обмена и авто-OCR "
+                "подхватывают текст сами; Win+Shift+S — запасной вариант."
+            )
+            kind = "ok"
+        else:
+            text = (
+                "Режим захвата: Win+Shift+S. Хуки выключены — текст распознаётся "
+                "из скриншота."
+            )
+            kind = "info"
+        if self._process_running():
+            text += " Перезапусти переводчик, чтобы применить режим."
+        self._set_status(text, kind=kind)
+
+    # ------------------------------------------------ Ren'Py-хук из лаунчера
+    def _installed_games(self):
+        """Установки Ren'Py-хука (ленивый импорт; никогда не бросает исключений).
+
+        Основной путь — brain.hooks.renpy_mod.installed_games(); если модуль ещё
+        не готов или упал, пробуем load_state()["installations"]. Любая проблема
+        означает «хук не установлен» — лаунчер должен открываться всегда.
+        """
+        try:
+            from brain.hooks import renpy_mod
+        except Exception:
+            _log_to(self, "debug", "Модуль Ren'Py-хука недоступен", exc_info=True)
+            return []
+        if renpy_mod is None:
+            return []
+        try:
+            getter = getattr(renpy_mod, "installed_games", None)
+            if callable(getter):
+                games = getter()
+            else:
+                loader = getattr(renpy_mod, "load_state", None)
+                state = loader() if callable(loader) else None
+                games = state.get("installations") if isinstance(state, dict) else []
+        except Exception:
+            _log_to(self, "exception", "Не удалось прочитать состояние Ren'Py-хука")
+            return []
+        if not isinstance(games, (list, tuple)):
+            return []
+        return [item for item in games if isinstance(item, dict)]
+
+    @staticmethod
+    def _installations_from_state(state):
+        """Список установок из состояния install_hook/uninstall_hook; None — непонятно."""
+        if isinstance(state, list):
+            return [item for item in state if isinstance(item, dict)]
+        if isinstance(state, dict) and isinstance(state.get("installations"), list):
+            return [item for item in state["installations"] if isinstance(item, dict)]
+        return None
+
+    @staticmethod
+    def _installation_exe(item):
+        if not isinstance(item, dict):
+            return ""
+        return str(item.get("exe_name") or "").strip()
+
+    def _exe_for_game(self, installations, path=""):
+        """Имя exe установленной игры: по пути, иначе единственная/самая свежая."""
+        games = [item for item in (installations or []) if isinstance(item, dict)]
+        if not games:
+            return ""
+        path_norm = ""
+        if path:
+            try:
+                path_norm = os.path.normcase(os.path.abspath(str(path)))
+            except (OSError, ValueError):
+                path_norm = ""
+        if path_norm:
+            for item in games:
+                exe = self._installation_exe(item)
+                if not exe:
+                    continue
+                for key in ("game_dir", "game_subdir"):
+                    location = str(item.get(key) or "").strip()
+                    if not location:
+                        continue
+                    try:
+                        loc_norm = os.path.normcase(os.path.abspath(location))
+                    except (OSError, ValueError):
+                        continue
+                    if (
+                        path_norm == loc_norm
+                        or path_norm.startswith(loc_norm + os.sep)
+                        or loc_norm.startswith(path_norm + os.sep)
+                    ):
+                        return exe
+        if len(games) == 1:
+            return self._installation_exe(games[0])
+        newest = max(games, key=lambda item: str(item.get("installed_at") or ""))
+        return self._installation_exe(newest)
+
+    def _refresh_hook_status(self, installations=None):
+        """Обновляет статус Ren'Py-хука, кнопку удаления и подсказку буфера."""
+        if installations is None:
+            installations = self._installed_games()
+        else:
+            installations = [
+                item for item in installations if isinstance(item, dict)
+            ]
+        self._hook_installations = installations
+        label = _self_attr(self, "hook_status_label", None)
+        if label is not None:
+            try:
+                label.configure(
+                    text=hook_status_text(installations),
+                    text_color=SUCCESS if installations else MUTED,
+                )
+            except Exception:
+                pass
+        uninstall_btn = _self_attr(self, "hook_uninstall_btn", None)
+        if uninstall_btn is not None:
+            try:
+                uninstall_btn.configure(
+                    state="normal" if installations else "disabled"
+                )
+            except Exception:
+                pass
+        self._update_clipboard_hint(installations)
+
+    def _install_renpy_hook(self):
+        """Установка Ren'Py-хука в выбранную папку игры (с бэкапом файлов)."""
+        try:
+            from tkinter import filedialog
+        except Exception as exc:
+            self._set_status(f"Диалог выбора папки недоступен: {exc}", kind="error")
+            return
+        try:
+            path = filedialog.askdirectory(
+                parent=self,
+                title="Выбери папку Ren'Py-игры (где лежит .exe)",
+            )
+        except Exception as exc:
+            self._set_status(
+                f"Не удалось открыть диалог выбора папки: {exc}", kind="error"
+            )
+            return
+        if not path:
+            self._set_status("Установка Ren'Py-хука отменена.")
+            return
+
+        try:
+            from brain.hooks import renpy_mod
+        except Exception as exc:
+            self._set_status(f"Модуль Ren'Py-хука недоступен: {exc}", kind="error")
+            _log_to(self, "warning", "Модуль Ren'Py-хука недоступен: %s", exc)
+            return
+        installer = getattr(renpy_mod, "install_hook", None)
+        if not callable(installer):
+            self._set_status(
+                "Модуль Ren'Py-хука недоступен: нет функции install_hook.",
+                kind="error",
+            )
+            return
+
+        self._set_status("Устанавливаю Ren'Py-хук…")
+        hook_error = getattr(renpy_mod, "HookInstallError", None)
+        try:
+            state = installer(path)
+        except Exception as exc:
+            if hook_error is not None and isinstance(exc, hook_error):
+                _log_to(self, "warning", "Ren'Py-хук не установлен: %s", exc)
+            else:
+                _log_to(self, "exception", "Ошибка установки Ren'Py-хука")
+            self._set_status(f"Не удалось установить Ren'Py-хук: {exc}", kind="error")
+            return
+
+        installations = self._installations_from_state(state)
+        if installations is None:
+            installations = self._installed_games()
+        exe = self._exe_for_game(installations, path)
+
+        # Сначала сохраняем текущие правки UI, затем — цель буфера и режим.
+        self._persist_overlay()
+        mode_changed = self._capture_mode() != "hook"
+        updates = {}
+        if exe:
+            updates["hook_clipboard_process"] = exe
+        if mode_changed:
+            updates["capture_mode"] = "hook"
+        saved = self._store_settings(updates)
+
+        if mode_changed:
+            seg = _self_attr(self, "capture_mode_seg", None)
+            if seg is not None:
+                try:
+                    seg.set(CAPTURE_MODE_KEYS["hook"])
+                except Exception:
+                    pass
+            self._update_capture_hint()
+        self._refresh_hook_status(installations)
+
+        if not saved:
+            return
+        where = f": {exe}" if exe else ""
+        text = (
+            f"Ren'Py-хук установлен{where}. Запусти игру заново, если она уже открыта."
+        )
+        if mode_changed:
+            text += " Режим захвата переключён на «Хуки»."
+        self._set_status(text, kind="ok")
+        _log_to(self, "info", "Ren'Py-хук установлен: %s (%s)", exe or "?", path)
+
+    def _uninstall_renpy_hook(self):
+        """Удаляет Ren'Py-хук из всех игр и восстанавливает файлы из бэкапа."""
+        try:
+            from brain.hooks import renpy_mod
+        except Exception as exc:
+            self._set_status(f"Модуль Ren'Py-хука недоступен: {exc}", kind="error")
+            return
+        uninstaller = getattr(renpy_mod, "uninstall_hook", None)
+        if not callable(uninstaller):
+            self._set_status(
+                "Модуль Ren'Py-хука недоступен: нет функции uninstall_hook.",
+                kind="error",
+            )
+            return
+
+        before = self._installed_games()
+        before_exes = {
+            self._installation_exe(item).lower()
+            for item in before
+            if self._installation_exe(item)
+        }
+        hook_error = getattr(renpy_mod, "HookInstallError", None)
+        try:
+            summary = uninstaller()
+        except Exception as exc:
+            if hook_error is not None and isinstance(exc, hook_error):
+                _log_to(self, "warning", "Ren'Py-хук не удалён: %s", exc)
+            else:
+                _log_to(self, "exception", "Ошибка удаления Ren'Py-хука")
+            self._set_status(f"Не удалось удалить Ren'Py-хук: {exc}", kind="error")
+            self._refresh_hook_status()
+            return
+
+        summary = summary if isinstance(summary, dict) else {}
+        raw_errors = summary.get("errors")
+        errors = (
+            [str(err) for err in raw_errors if str(err).strip()]
+            if isinstance(raw_errors, (list, tuple))
+            else []
+        )
+        raw_removed = summary.get("removed")
+        removed = list(raw_removed) if isinstance(raw_removed, (list, tuple)) else []
+        raw_restored = summary.get("restored")
+        restored = list(raw_restored) if isinstance(raw_restored, (list, tuple)) else []
+        if "state" in summary:
+            after = self._installations_from_state(summary.get("state")) or []
+        else:
+            after = self._installed_games()
+        after_exes = {
+            self._installation_exe(item).lower()
+            for item in after
+            if self._installation_exe(item)
+        }
+        removed_exes = before_exes - after_exes
+
+        # Если установок не осталось или цель буфера указывала на удалённую игру —
+        # сбрасываем hook_clipboard_process, иначе он указывал бы на несуществующий
+        # процесс и буфер перестал бы ловиться.
+        self._persist_overlay()
+        settings = _self_attr(self, "settings", None) or {}
+        target = str(settings.get("hook_clipboard_process") or "").strip()
+        updates = {}
+        if not after or (target and target.lower() in removed_exes):
+            if target:
+                updates["hook_clipboard_process"] = ""
+        saved = self._store_settings(updates)
+        self._refresh_hook_status(after)
+
+        if not saved:
+            return
+        if errors:
+            detail = "; ".join(errors[:3])
+            if len(errors) > 3:
+                detail += f" и ещё {len(errors) - 3}"
+            # Запись могла быть снята из состояния, даже если файлы игры уже
+            # отсутствовали (тогда removed пуст, но after пуст — хука больше нет).
+            if removed or restored or not before or not after:
+                self._set_status(
+                    f"Ren'Py-хук удалён, но не всё прошло гладко: {detail}",
+                    kind="warn",
+                )
+            else:
+                self._set_status(
+                    f"Не удалось удалить Ren'Py-хук: {detail}", kind="error"
+                )
+        elif not before and not after:
+            self._set_status("Ren'Py-хук не установлен — удалять нечего.")
+        elif restored:
+            self._set_status(
+                "Ren'Py-хук удалён. Файлы игры восстановлены из резервной копии.",
+                kind="ok",
+            )
+        else:
+            self._set_status("Ren'Py-хук удалён.", kind="ok")
+        _log_to(
+            self, "info",
+            "Ren'Py-хук удалён: removed=%s restored=%s errors=%s",
+            removed, restored, errors,
+        )
+
+    # --------------------------------------------------- буфер обмена
+    def _clipboard_target(self, installations=None):
+        """Эффективная цель защиты буфера: из настроек или первая игра."""
+        settings = _self_attr(self, "settings", None) or {}
+        target = str(settings.get("hook_clipboard_process") or "").strip()
+        if target:
+            return target
+        if installations is None:
+            installations = self._installed_games()
+        for item in installations or []:
+            if not isinstance(item, dict):
+                continue
+            exe = str(item.get("exe_name") or "").strip()
+            if exe:
+                return exe
+        return ""
+
+    def _update_clipboard_hint(self, installations=None):
+        label = _self_attr(self, "clipboard_target_hint", None)
+        if label is None:
+            return
+        try:
+            target = self._clipboard_target(installations)
+            label.configure(text=clipboard_target_hint_text(target))
+        except Exception:
+            pass
+
+    # ------------------------------------------------ авто-OCR области экрана
+    def _update_region_label(self):
+        """Подпись области, доступность кнопок «Сбросить» и «Выбрать область…»."""
+        settings = _self_attr(self, "settings", None) or {}
+        region = settings.get("hook_screen_region")
+        label = _self_attr(self, "screen_region_label", None)
+        if label is not None:
+            try:
+                label.configure(text=format_region(region))
+            except Exception:
+                pass
+        clear_btn = _self_attr(self, "clear_region_btn", None)
+        if clear_btn is not None:
+            try:
+                clear_btn.configure(
+                    state="normal" if _region_values(region) else "disabled"
+                )
+            except Exception:
+                pass
+        select_btn = _self_attr(self, "select_region_btn", None)
+        if select_btn is not None:
+            try:
+                select_btn.configure(
+                    state=(
+                        "disabled"
+                        if _self_attr(self, "_region_selecting", False)
+                        else "normal"
+                    )
+                )
+            except Exception:
+                pass
+
+    def _on_screen_toggle(self):
+        """Чекбокс «Авто-OCR области экрана»: сохранить и подсказать, если рано."""
+        var = _self_attr(self, "screen_hook_var", None)
+        enabled = False
+        if var is not None:
+            try:
+                enabled = bool(var.get())
+            except Exception:
+                enabled = False
+        region = (_self_attr(self, "settings", None) or {}).get("hook_screen_region")
+        if enabled and not _region_values(region):
+            self._set_status(
+                "Сначала выбери область экрана кнопкой «Выбрать область…».",
+                kind="warn",
+            )
+        elif enabled and self._capture_mode() != "hook":
+            self._set_status(
+                "Авто-OCR работает только в режиме «Хуки». Переключи режим "
+                "захвата на «Хуки (рекомендовано)».",
+                kind="warn",
+            )
+        elif enabled:
+            self._set_status(
+                "Авто-OCR области включён — переводчик сам распознает текст "
+                "в выбранной области.",
+                kind="ok",
+            )
+        else:
+            self._set_status("Авто-OCR области выключен.")
+        self._schedule_persist()
+
+    def _on_clipboard_toggle(self):
+        """Чекбокс буфера: явно напомнить про Shift+C в Ren'Py-игре."""
+        var = _self_attr(self, "clipboard_hook_var", None)
+        enabled = False
+        if var is not None:
+            try:
+                enabled = bool(var.get())
+            except Exception:
+                enabled = False
+        if enabled:
+            target = self._clipboard_target()
+            if target:
+                text = (
+                    f"Буфер обмена включён. В игре {target} нажми Shift+C один "
+                    "раз (появится «Clipboard voicing enabled»)."
+                )
+            else:
+                text = (
+                    "Буфер обмена включён. В Ren'Py нажми Shift+C в игре один раз; "
+                    "в других играх — скопируй текст (Ctrl+C)."
+                )
+            try:
+                if self._installed_games():
+                    text += " Ren'Py-хук уже присылает реплики и без буфера."
+            except Exception:
+                pass
+            self._set_status(text, kind="info")
+        else:
+            self._set_status("Буфер обмена выключен.")
+        self._schedule_persist()
+
+    def _select_screen_region(self):
+        """Запускает окно выбора области (main.py --select-region) в отдельном процессе."""
+        if _self_attr(self, "_region_selecting", False):
+            self._set_status("Окно выбора области уже открыто.", kind="warn")
+            return
+        try:
+            result_path = data_file("region_select.json")
+        except Exception as exc:
+            self._set_status(
+                f"Не удалось подготовить файл результата: {exc}", kind="error"
+            )
+            return
+        # Старый результат мог остаться от прошлой попытки — убираем, чтобы не
+        # принять его за новый выбор, если окно закроется без записи.
+        try:
+            os.remove(result_path)
+        except OSError:
+            pass
+
+        if getattr(sys, "frozen", False):
+            cmd = [sys.executable, "--select-region", result_path]
+        else:
+            cmd = [
+                sys.executable,
+                os.path.join(app_root(), "main.py"),
+                "--select-region",
+                result_path,
+            ]
+
+        self._region_selecting = True
+        self._region_proc = None
+        select_btn = _self_attr(self, "select_region_btn", None)
+        if select_btn is not None:
+            try:
+                select_btn.configure(state="disabled")
+            except Exception:
+                pass
+        self._set_status(
+            "Выдели ТОЛЬКО область с текстом диалога в окне игры (не лаунчер и "
+            "не рабочий стол). Esc — отмена."
+        )
+        # Скрываем лаунчер на время выбора: иначе он занимает экран, и пользователь
+        # легко выделяет вместо диалога собственный лаунчер/рабочий стол.
+        self._hide_launcher_for_region()
+
+        def worker():
+            # -2 — не удалось запустить, -1 — таймаут, иначе код возврата процесса.
+            returncode = -2
+            try:
+                proc = subprocess.Popen(
+                    cmd, cwd=app_root(), creationflags=self._hidden_flags()
+                )
+                self._region_proc = proc
+                try:
+                    returncode = proc.wait(timeout=120)
+                except subprocess.TimeoutExpired:
+                    try:
+                        proc.terminate()
+                    except Exception:
+                        pass
+                    try:
+                        proc.wait(timeout=5)
+                    except Exception:
+                        try:
+                            proc.kill()
+                        except Exception:
+                            pass
+                    returncode = -1
+            except Exception:
+                _log_to(self, "exception", "Не удалось запустить окно выбора области")
+                returncode = -2
+            finally:
+                self._region_proc = None
+            self._ui_call(self._on_region_selected, result_path, returncode)
+
+        try:
+            threading.Thread(target=worker, daemon=True).start()
+        except Exception as exc:
+            self._region_selecting = False
+            self._restore_launcher_after_region()
+            if select_btn is not None:
+                try:
+                    select_btn.configure(state="normal")
+                except Exception:
+                    pass
+            self._set_status(
+                f"Не удалось запустить выбор области: {exc}", kind="error"
+            )
+
+    def _hide_launcher_for_region(self):
+        """Прячет окно лаунчера на время выбора области (Tk withdraw)."""
+        try:
+            self.withdraw()
+        except Exception:
+            pass
+
+    def _restore_launcher_after_region(self):
+        """Возвращает окно лаунчера после выбора области/ошибки."""
+        try:
+            self.deiconify()
+        except Exception:
+            pass
+        try:
+            self.lift()
+        except Exception:
+            pass
+
+    def _on_region_selected(self, result_path, returncode=0):
+        """Завершает выбор области: читает JSON, сохраняет регион и обновляет UI."""
+        try:
+            payload = None
+            try:
+                with open(result_path, "r", encoding="utf-8-sig") as handle:
+                    data = json.load(handle)
+                if isinstance(data, dict):
+                    payload = data
+            except (OSError, ValueError, TypeError):
+                payload = None
+
+            region = _region_values(payload.get("region")) if payload else None
+            if region is not None:
+                self._persist_overlay()
+                saved = self._store_settings({
+                    "hook_screen_region": [int(value) for value in region],
+                    "hook_screen_enabled": True,
+                })
+                if saved:
+                    var = _self_attr(self, "screen_hook_var", None)
+                    if var is not None:
+                        try:
+                            var.set(True)
+                        except Exception:
+                            pass
+                    text = f"Область сохранена: {format_region(region)}."
+                    if self._capture_mode() != "hook":
+                        self._set_status(
+                            text + " Сейчас режим «Win+Shift+S» — переключи на "
+                            "«Хуки», чтобы авто-OCR работал.",
+                            kind="warn",
+                        )
+                    else:
+                        self._set_status(
+                            text + " Авто-OCR области включён.", kind="ok"
+                        )
+                    _log_to(
+                        self, "info", "Область авто-OCR сохранена: %s",
+                        format_region(region),
+                    )
+                return
+
+            if payload and payload.get("cancelled"):
+                self._set_status("Выбор области отменён.")
+                return
+            error = str((payload or {}).get("error") or "").strip()
+            if error:
+                self._set_status(
+                    f"Не удалось выбрать область: {error}", kind="error"
+                )
+                return
+            if returncode == -1:
+                self._set_status(
+                    "Окно выбора области не закрылось за 2 минуты — попробуй ещё раз.",
+                    kind="warn",
+                )
+            elif returncode == -2:
+                self._set_status(
+                    "Не удалось запустить окно выбора области.", kind="error"
+                )
+            elif returncode == 0:
+                self._set_status(
+                    "Не удалось прочитать результат выбора области — попробуй ещё раз.",
+                    kind="error",
+                )
+            else:
+                self._set_status("Выбор области отменён.")
+        except Exception as exc:
+            _log_to(self, "exception", "Ошибка обработки выбора области")
+            self._set_status(
+                f"Не удалось сохранить область экрана: {exc}", kind="error"
+            )
+        finally:
+            self._region_selecting = False
+            self._restore_launcher_after_region()
+            self._update_region_label()
+
+    def _clear_screen_region(self):
+        """Сбрасывает выбранную область и выключает авто-OCR области."""
+        self._persist_overlay()
+        saved = self._store_settings({
+            "hook_screen_region": None,
+            "hook_screen_enabled": False,
+        })
+        if not saved:
+            return
+        var = _self_attr(self, "screen_hook_var", None)
+        if var is not None:
+            try:
+                var.set(False)
+            except Exception:
+                pass
+        self._update_region_label()
+        self._set_status(
+            "Область экрана сброшена. Авто-OCR области выключен.", kind="ok"
+        )
 
     # ------------------------------------------------ Ollama: модель и скачивание
     def _preselect_ollama_model(self):
@@ -1275,7 +2359,10 @@ class TranslatorLauncher(ctk.CTk):
         self.dl_hint.configure(text="Можно продолжать настройку — загрузка идёт в фоне.")
         self._dl_clear_log()
         try:
-            self.download_card.pack(fill="x", padx=8, pady=6, after=self._provider_card)
+            # Карточка загрузки встаёт после «Захвата текста», чтобы выбор режима
+            # и настройка хуков оставались на виду во время скачивания модели.
+            anchor = _self_attr(self, "_capture_card", None) or self._provider_card
+            self.download_card.pack(fill="x", padx=8, pady=6, after=anchor)
             self.body._parent_canvas.yview_moveto(0.0)
         except Exception:
             pass
@@ -1677,11 +2764,9 @@ class TranslatorLauncher(ctk.CTk):
             return False
         self._launch_pending = False
         self._sync_run_buttons()
-        self._set_status(
-            "Переводчик запущен БЕЗ прав администратора. Win+Shift+S — скриншот, "
-            "F6 — повторить перевод, F7 — скрыть оверлей, F8 — пауза, F9 — очистить память.",
-            kind="ok",
-        )
+        # Текст зависит от режима захвата: в hook-режиме Win+Shift+S — запасной
+        # вариант, а не основной способ (см. launch_status_text).
+        self._set_status(launch_status_text(self.settings), kind="ok")
         self._scroll_to_log()
         return True
 
@@ -1844,6 +2929,12 @@ class TranslatorLauncher(ctk.CTk):
                 self._test_process.terminate()
             except Exception:
                 pass
+        region_proc = _self_attr(self, "_region_proc", None)
+        if region_proc is not None and region_proc.poll() is None:
+            try:
+                region_proc.terminate()
+            except Exception:
+                pass
         self.destroy()
 
     def _build_translator_command(self):
@@ -1923,7 +3014,7 @@ class TranslatorLauncher(ctk.CTk):
         недоступной, а нажатие «Запустить» просто писало «уже запущен».
         """
         running = self.process is not None and self.process.poll() is None
-        pending = bool(getattr(self, "_launch_pending", False)) and not running
+        pending = bool(_self_attr(self, "_launch_pending", False)) and not running
         testing = self._test_process is not None and self._test_process.poll() is None
 
         try:

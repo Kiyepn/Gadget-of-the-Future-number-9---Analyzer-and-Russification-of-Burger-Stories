@@ -110,10 +110,31 @@ class OverlayTests(unittest.TestCase):
 
         rect = wt.RECT()
         user32.GetWindowRect(wt.HWND(info["parent"]), ctypes.byref(rect))
+        # WDA_EXCLUDEFROMCAPTURE (v1.7.0) намеренно скрывает карточку от
+        # ImageGrab/BitBlt — в том числе от этого же процесса. Чтобы проверить
+        # реальную отрисовку на экране, временно снимаем исключение и сразу
+        # возвращаем его обратно. Само исключение проверяется отдельно в
+        # test_hook_overlay_mask.py.
+        wda_off = False
+        try:
+            wda_off = bool(
+                user32.SetWindowDisplayAffinity(wt.HWND(info["parent"]), 0)
+            )
+        except Exception:
+            wda_off = False
+        time.sleep(0.4)
         try:
             screen = ImageGrab.grab()
         except Exception as exc:  # pragma: no cover
             self.skipTest(f"нет доступа к экрану: {exc}")
+        finally:
+            if wda_off:
+                try:
+                    user32.SetWindowDisplayAffinity(
+                        wt.HWND(info["parent"]), 0x00000011
+                    )
+                except Exception:
+                    pass
 
         # ImageGrab отдаёт физические пиксели, GetWindowRect — логические
         # (процесс без DPI awareness), поэтому пересчитываем масштаб.

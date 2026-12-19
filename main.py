@@ -25,6 +25,11 @@ import time
 from PIL import Image, ImageGrab
 
 from brain.logging_setup import setup_logging
+from brain.hooks.runtime import (
+    build_hook_manager,
+    describe_sources,
+    is_hook_mode,
+)
 from brain.ocr_providers import (
     DEFAULT_PROVIDER,
     PROVIDER_EASYOCR,
@@ -458,6 +463,61 @@ def _sync_overlay_settings():
 
 # ============ цикл захвата ============
 
+def _translate_text(translate, text, speaker=None):
+    """Вызывает translate; имя говорящего передаём, только если оно известно."""
+    speaker = str(speaker or "").strip()
+    if speaker:
+        return translate(text, speaker=speaker)
+    return translate(text)
+
+
+def _translate_and_show(source_text, translate, speaker=None):
+    """Переводит текст, обновляет оверлей и последний перевод (для F6).
+
+    Карточка «Нейросеть думает...» показывается до запроса, как и раньше для
+    OCR-кадра. Журнал перевода ведётся здесь, чтобы все источники (OCR, хук,
+    буфер) писали его одинаково.
+    """
+    global _LAST_TRANSLATION
+    if _overlay is not None:
+        _overlay.show_status("Нейросеть думает...", "info", duration=0)
+    translated = _translate_text(translate, source_text, speaker=speaker)
+    log.info("Перевод: %s", translated)
+    _LAST_TRANSLATION = (source_text, translated)
+    if _overlay is not None:
+        _overlay.show_translation(source_text, translated)
+    return translated
+
+
+def _process_image_capture(image, ocr, translate, analyze_character):
+    """OCR картинки из буфера → перевод → оверлей → фоновый лор."""
+    text = ocr.extract_text(image)
+    if not text:
+        log.info("Текст на изображении не распознан.")
+        return False
+    log.info("OCR: %s", text)
+    _translate_and_show(text, translate)
+    try:
+        analyze_character(text)
+    except Exception:
+        log.exception("Ошибка фонового анализа персонажа")
+    return True
+
+
+def _process_hook_event(event, translate, analyze_character):
+    """Переводит готовое событие хука (с именем говорящего, если оно есть)."""
+    source_text = event.display_text()
+    if not source_text:
+        return False
+    log.info("[Hook:%s] Текст: %s", event.source or "?", source_text)
+    _translate_and_show(source_text, translate, speaker=event.speaker or None)
+    try:
+        analyze_character(source_text)
+    except Exception:
+        log.exception("Ошибка фонового анализа персонажа")
+    return True
+
+
 def _capture_loop(ocr, translate, analyze_character, clear_memory):
     global _LAST_TRANSLATION
 
@@ -517,22 +577,9 @@ def _capture_loop(ocr, translate, analyze_character, clear_memory):
                     time.sleep(interval)
                     continue
                 try:
-                    text = ocr.extract_text(image)
-                    if not text:
-                        log.info("Текст на изображении не распознан.")
-                    else:
-                        if _overlay is not None:
-                            _overlay.show_status("Нейросеть думает...", "info", duration=0)
-                        log.info("OCR: %s", text)
-                        translated = translate(text)
-                        log.info("Перевод: %s", translated)
-                        _LAST_TRANSLATION = (text, translated)
-                        if _overlay is not None:
-                            _overlay.show_translation(text, translated)
-                        try:
-                            analyze_character(text)
-                        except Exception:
-                            log.exception("Ошибка фонового анализа персонажа")
+                    _process_image_capture(
+                        image, ocr, translate, analyze_character
+                    )
                     last_hash = image_hash
                 except Exception as exc:
                     log.exception("Ошибка обработки кадра")
@@ -544,6 +591,207 @@ def _capture_loop(ocr, translate, analyze_character, clear_memory):
             _show_error_card_rate_limited(exc)
 
         time.sleep(interval)
+
+
+def _run_hook_sources(settings, ocr):
+    """Создаёт и запускает hook-источники; при сбое возвращает None."""
+    try:
+        # Авто-OCR маскирует собственную карточку перевода в снимке: слоистый
+        # оверлей всё равно попадает в ImageGrab, и без маски текст переводился
+        # бы по кругу (проверено живым тестом).
+        overlay_bounds = None
+        if _overlay is not None:
+            overlay_bounds = getattr(_overlay, "get_bounds", None)
+        # Лаунчер и панель задач тоже маскируются в снимке авто-OCR: иначе,
+        # если область захватила их, OCR переводит кнопки/журнал/иконки.
+        mask_rects = None
+        try:
+            from brain.hooks.screen import find_own_window_rects
+            mask_rects = find_own_window_rects
+        except Exception:
+            log.debug("Не удалось загрузить маску окон лаунчера", exc_info=True)
+        runtime = build_hook_manager(
+            settings, ocr=ocr, overlay_bounds=overlay_bounds,
+            mask_rects=mask_rects,
+        )
+        runtime.start()
+    except Exception:
+        log.exception("Не удалось запустить hook-источники")
+        return None
+    return runtime
+
+
+def _hook_capture_loop(ocr, translate, analyze_character, clear_memory, settings):
+    """Hook-режим: автоматические источники + запасной Win+Shift+S.
+
+    Основной путь — менеджер источников (Ren'Py-хук / буфер / авто-OCR
+    области) с общей очисткой и склейкой. Дополнительно в этом же цикле
+    проверяется картинка в буфере (Win+Shift+S): если хук не настроен или
+    пользователь захотел старый способ — он продолжает работать.
+    """
+    runtime = _run_hook_sources(settings, ocr)
+    if runtime is not None:
+        labels = list(runtime.source_labels)
+        errors = list(runtime.errors)
+    else:
+        labels = []
+        errors = ["hook-источники не запустились (подробности в журнале)"]
+    manager = runtime.manager if runtime is not None else None
+    clipboard_active = "буфер обмена" in labels
+    ocr_active = "авто-OCR области" in labels
+
+    log.info("Режим захвата: hook; источники: %s", describe_sources(labels))
+    for message in errors:
+        log.warning("Hook: %s", message)
+    if clipboard_active:
+        log.info(
+            "Буфер обмена: в Ren'Py нажми Shift+C в игре один раз "
+            "(Clipboard voicing enabled) — иначе игра не копирует реплики. "
+            "Ren'Py-хук работает и без буфера."
+        )
+    if ocr_active:
+        log.info(
+            "Авто-OCR: выделяй только область с диалогом внутри окна игры; "
+            "лаунчер, панель задач и карточка перевода маскируются."
+        )
+    if _overlay is not None:
+        if _is_elevated():
+            _overlay.show_status(_ELEVATION_WARNING, "error", duration=15)
+        elif labels:
+            hints = []
+            if clipboard_active:
+                hints.append("Буфер: нажми Shift+C в игре один раз.")
+            if ocr_active:
+                hints.append("OCR: только область с диалогом игры.")
+            extra = (" " + " ".join(hints)) if hints else ""
+            _overlay.show_status(
+                "Хуки: %s.%s F6 — повторить, F7 — скрыть, F8 — пауза, "
+                "F9 — очистить память." % (describe_sources(labels), extra),
+                "ok", duration=7,
+            )
+        else:
+            _overlay.show_status(
+                "Hook-режим: источники не настроены (Ren'Py-хук / буфер / OCR "
+                "области). Win+Shift+S работает как запасной вариант; настрой "
+                "хуки в лаунчере.",
+                "error" if errors else "info", duration=10,
+            )
+
+    user32 = ctypes.windll.user32 if _is_windows() else None
+    if user32 is not None:
+        try:
+            user32.GetClipboardSequenceNumber.restype = ctypes.c_uint
+        except Exception:
+            pass
+
+    last_seq = None
+    last_hash = None
+    paused = False
+    hook_started = time.monotonic()
+    saw_clipboard = False
+    clipboard_hint_shown = False
+    try:
+        while not _stop_event.is_set():
+            try:
+                _sync_overlay_settings()
+                if _pause_toggle.is_set():
+                    _pause_toggle.clear()
+                    paused = not paused
+                    # На паузе и при продолжении забываем накопленное: старые
+                    # реплики не должны переводиться после возврата.
+                    if manager is not None:
+                        manager.reset()
+                    if _overlay is not None:
+                        if paused:
+                            _overlay.show_status("⏸ Пауза", "info", duration=4)
+                        else:
+                            _overlay.show_status("▶ Продолжаю", "ok", duration=3)
+                    log.info("Пауза: %s", "вкл" if paused else "выкл")
+
+                if _clear_request.is_set():
+                    _clear_request.clear()
+                    clear_memory()
+                    if _overlay is not None:
+                        _overlay.show_status("Память очищена", "ok", duration=4)
+                    log.info("Память диалога очищена.")
+
+                if paused:
+                    time.sleep(0.15)
+                    continue
+
+                event = None
+                if manager is not None:
+                    event = manager.poll(timeout=0.06)
+                else:
+                    time.sleep(0.06)
+                if event is not None:
+                    if event.source == "clipboard":
+                        saw_clipboard = True
+                    try:
+                        _process_hook_event(event, translate, analyze_character)
+                    except Exception as exc:
+                        log.exception("Ошибка обработки события хука")
+                        _show_error_card_rate_limited(exc)
+                    continue
+
+                if (
+                    clipboard_active
+                    and not saw_clipboard
+                    and not clipboard_hint_shown
+                    and (time.monotonic() - hook_started) >= 10.0
+                ):
+                    clipboard_hint_shown = True
+                    log.warning(
+                        "Буфер обмена: за 10 с не пришло текста из игры. Если "
+                        "игра на Ren'Py — нажми в ней Shift+C один раз "
+                        "(Clipboard voicing enabled); без этого игра не копирует "
+                        "реплики. Ren'Py-хук работает и без буфера."
+                    )
+                    if _overlay is not None and _LAST_TRANSLATION is None:
+                        _overlay.show_status(
+                            "Буфер обмена: нажми Shift+C в игре один раз "
+                            "(Clipboard voicing enabled) — иначе игра не копирует "
+                            "реплики.",
+                            "warn", duration=8,
+                        )
+
+                # Запасной вариант: Win+Shift+S (картинка в буфере обмена).
+                # Проверяем только при смене номера последовательности буфера.
+                sequence = None
+                if user32 is not None:
+                    try:
+                        sequence = user32.GetClipboardSequenceNumber()
+                    except Exception:
+                        sequence = None
+                if sequence is not None and sequence != last_seq:
+                    last_seq = sequence
+                    try:
+                        image = ImageGrab.grabclipboard()
+                    except Exception:
+                        image = None
+                    if isinstance(image, Image.Image):
+                        image_hash = hashlib.sha1(image.tobytes()).hexdigest()
+                        if image_hash != last_hash:
+                            try:
+                                _process_image_capture(
+                                    image, ocr, translate, analyze_character
+                                )
+                                last_hash = image_hash
+                            except Exception as exc:
+                                log.exception("Ошибка обработки кадра")
+                                _show_error_card_rate_limited(exc)
+            except KeyboardInterrupt:
+                break
+            except Exception as exc:
+                log.exception("Неожиданная ошибка в hook-цикле захвата")
+                _show_error_card_rate_limited(exc)
+                time.sleep(0.2)
+    finally:
+        if runtime is not None:
+            try:
+                runtime.close()
+            except Exception:
+                log.exception("Ошибка остановки hook-источников")
 
 
 # ============ режимы запуска ============
@@ -577,6 +825,26 @@ def _run_overlay_test(seconds):
     return 0
 
 
+def _run_select_region(result_path):
+    """Окно выбора области экрана для авто-OCR (запускается лаунчером).
+
+    Результат пишется в JSON-файл ``result_path``: ``{"region": [x,y,w,h]}``
+    или ``{"cancelled": true}``. Возвращает код выхода процесса выбора.
+    """
+    _guard_std_streams()
+    _enable_dpi_awareness()
+    try:
+        from brain.hooks.region_select import select_region
+    except Exception:
+        log.exception("Не удалось загрузить окно выбора области экрана")
+        return 1
+    try:
+        return int(select_region(result_path) or 0)
+    except Exception:
+        log.exception("Ошибка окна выбора области экрана")
+        return 1
+
+
 def _create_llm_provider(settings):
     """Создаёт провайдера перевода по настройкам (None — если настроен неверно)."""
     name = str((settings or {}).get("provider") or "ollama").strip().lower()
@@ -600,7 +868,7 @@ def _translator_with_provider(translate, settings):
     """
     state = {"settings": dict(settings or {}), "provider": _create_llm_provider(settings)}
 
-    def _translate(text):
+    def _translate(text, speaker=None):
         try:
             fresh = load_settings()
         except Exception:
@@ -622,10 +890,15 @@ def _translator_with_provider(translate, settings):
                     pass
 
         provider = state["provider"]
+        speaker = str(speaker or "").strip()
         if provider is None:
             # translate() построит провайдера сама и вернёт понятное сообщение
             # об ошибке вместо падения цикла захвата.
+            if speaker:
+                return translate(text, speaker=speaker)
             return translate(text)
+        if speaker:
+            return translate(text, provider=provider, speaker=speaker)
         return translate(text, provider=provider)
 
     def _close():
@@ -688,8 +961,6 @@ def _run_translator(args):
     hotkeys = None
     close_translate = None
     try:
-        from brain.settings import load_settings
-
         settings = load_settings()
         logging.getLogger().setLevel(_parse_log_level(settings.get("log_level")))
         elevated = _is_elevated()
@@ -717,10 +988,16 @@ def _run_translator(args):
         ocr = _create_ocr(settings)
         log.info("OCR готов за %.2f с", time.time() - started)
 
+        hook_mode = is_hook_mode(settings)
+        log.info(
+            "Режим захвата: %s",
+            "hook (Ren'Py-хук / буфер / авто-OCR + запасной Win+Shift+S)"
+            if hook_mode else "screenshot (Win+Shift+S)",
+        )
         if _overlay is not None:
             if elevated:
                 _overlay.show_status(_ELEVATION_WARNING, "error", duration=15)
-            else:
+            elif not hook_mode:
                 _overlay.show_status(
                     "Готово. F6 — повторить, F7 — скрыть, F8 — пауза, F9 — очистить память.",
                     "ok", duration=6,
@@ -750,7 +1027,12 @@ def _run_translator(args):
                 current_settings = settings
             return analyze_character(text, current_settings)
 
-        _capture_loop(ocr, _translate, _analyze_character, clear_memory)
+        if hook_mode:
+            _hook_capture_loop(
+                ocr, _translate, _analyze_character, clear_memory, settings
+            )
+        else:
+            _capture_loop(ocr, _translate, _analyze_character, clear_memory)
     except KeyboardInterrupt:
         log.info("Остановка по Ctrl+C.")
     except SystemExit:
@@ -799,6 +1081,10 @@ def _build_arg_parser():
         "--no-overlay", action="store_true",
         help="Консольный режим без оверлея (для отладки).",
     )
+    parser.add_argument(
+        "--select-region", metavar="RESULT_JSON", default=None,
+        help="Выбрать область экрана для авто-OCR и записать результат в файл.",
+    )
     return parser
 
 
@@ -806,6 +1092,8 @@ def main(argv=None):
     args = _build_arg_parser().parse_args(argv)
     if args.overlay_test:
         return _run_overlay_test(args.seconds)
+    if args.select_region:
+        return _run_select_region(args.select_region)
     return _run_translator(args)
 
 

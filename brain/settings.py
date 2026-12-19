@@ -41,6 +41,23 @@ DEFAULT_SETTINGS = {
     "launcher_theme": "violet",               # см. LAUNCHER_THEMES
     "create_shortcut": True,                  # ярлык на рабочем столе (собранный exe)
 
+    # --- захват текста (v1.7.0) ---
+    # "hook" — автоматический захват (Ren'Py-хук / буфер / авто-OCR области),
+    # "screenshot" — классический Win+Shift+S. В hook-режиме Win+Shift+S
+    # остаётся запасным вариантом (см. main._hook_capture_loop).
+    "capture_mode": "hook",
+    "hook_renpy_enabled": True,               # слушать Ren'Py-хук, если он установлен
+    "hook_clipboard_enabled": False,          # явное включение захвата из буфера обмена
+    "hook_clipboard_process": "",             # exe игры для защиты буфера от чужих данных
+    "hook_screen_enabled": False,             # авто-OCR выбранной области экрана
+    "hook_screen_region": None,               # [x, y, w, h] в физических пикселях
+    "hook_screen_interval": 0.7,              # как часто снимать область, секунды
+    "hook_merge_delay": 0.15,                 # задержка склейки/стабилизации готового текста
+    "hook_screen_stable_seconds": 0.7,        # OCR: сколько текст должен не меняться
+    "hook_dedupe_window": 15.0,               # окно подавления повторов, секунды
+    "hook_max_chars": 4000,                   # слишком длинный текст не переводим
+    "hook_min_chars": 2,                      # слишком короткий текст не переводим
+
     # --- прочее ---
     "log_level": "INFO",
 }
@@ -51,6 +68,22 @@ OVERLAY_POSITIONS = (
 )
 OVERLAY_ACCENTS = ("violet", "blue", "green", "orange", "crimson", "mono")
 LAUNCHER_THEMES = ("violet", "blue", "green", "orange", "crimson", "mono")
+CAPTURE_MODES = ("hook", "screenshot")
+
+
+def _sanitize_region(value):
+    """Проверяет область экрана ``[x, y, w, h]``; None, если она некорректна."""
+    if not isinstance(value, (list, tuple)) or len(value) != 4:
+        return None
+    try:
+        x, y, width, height = (int(v) for v in value)
+    except (TypeError, ValueError):
+        return None
+    if abs(x) > 20000 or abs(y) > 20000:
+        return None
+    if width < 16 or height < 16 or width > 20000 or height > 20000:
+        return None
+    return [x, y, width, height]
 
 
 def settings_path():
@@ -96,6 +129,48 @@ def _sanitize(settings):
     data["launcher_theme"] = theme
     data["overlay_accent"] = theme
     data["create_shortcut"] = bool(data.get("create_shortcut", True))
+
+    # --- hook-режим ---
+    mode = data.get("capture_mode")
+    if isinstance(mode, str):
+        mode = mode.strip().lower()
+    if mode not in CAPTURE_MODES:
+        mode = DEFAULT_SETTINGS["capture_mode"]
+    data["capture_mode"] = mode
+    for key in (
+        "hook_renpy_enabled", "hook_clipboard_enabled", "hook_screen_enabled",
+    ):
+        data[key] = bool(data.get(key, DEFAULT_SETTINGS[key]))
+    process = data.get("hook_clipboard_process")
+    if not isinstance(process, str):
+        process = ""
+    process = process.strip().strip('"').strip("'")
+    if len(process) > 120:
+        process = process[:120]
+    data["hook_clipboard_process"] = process
+    data["hook_screen_region"] = _sanitize_region(data.get("hook_screen_region"))
+    data["hook_screen_interval"] = round(
+        _clamp(data.get("hook_screen_interval"), 0.2, 5.0, DEFAULT_SETTINGS["hook_screen_interval"]), 2
+    )
+    data["hook_merge_delay"] = round(
+        _clamp(data.get("hook_merge_delay"), 0.0, 2.0, DEFAULT_SETTINGS["hook_merge_delay"]), 2
+    )
+    data["hook_screen_stable_seconds"] = round(
+        _clamp(
+            data.get("hook_screen_stable_seconds"), 0.1, 5.0,
+            DEFAULT_SETTINGS["hook_screen_stable_seconds"],
+        ),
+        2,
+    )
+    data["hook_dedupe_window"] = round(
+        _clamp(data.get("hook_dedupe_window"), 0.0, 300.0, DEFAULT_SETTINGS["hook_dedupe_window"]), 1
+    )
+    data["hook_max_chars"] = int(
+        _clamp(data.get("hook_max_chars"), 100, 20000, DEFAULT_SETTINGS["hook_max_chars"])
+    )
+    data["hook_min_chars"] = int(
+        _clamp(data.get("hook_min_chars"), 1, 50, DEFAULT_SETTINGS["hook_min_chars"])
+    )
 
     data["overlay_enabled"] = bool(data.get("overlay_enabled", True))
     data["overlay_show_source"] = bool(data.get("overlay_show_source", True))

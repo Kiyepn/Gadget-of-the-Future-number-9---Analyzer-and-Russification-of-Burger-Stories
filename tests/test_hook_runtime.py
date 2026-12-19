@@ -1,0 +1,306 @@
+# tests/test_hook_runtime.py
+"""Тесты сборки hook-источников по настройкам (brain/hooks/runtime.py)."""
+
+import os
+import sys
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from brain.hooks import runtime as runtime_mod  # noqa: E402
+from brain.hooks.base import SOURCE_CLIPBOARD, SOURCE_RENPY, SOURCE_SCREEN  # noqa: E402
+
+
+class FakeClipboard:
+    source = SOURCE_CLIPBOARD
+
+    def __init__(self, target_process=""):
+        self.target_process = target_process
+        self.started = False
+        self.stopped = False
+
+    def start(self):
+        self.started = True
+        return True
+
+    def stop(self):
+        self.stopped = True
+
+    def poll(self, timeout=0.0):
+        return []
+
+    def reset(self):
+        pass
+
+
+class FakeScreen:
+    source = SOURCE_SCREEN
+
+    def __init__(
+        self, region, ocr, interval=0.7, mask_provider=None,
+        region_provider=None, visibility_check=None,
+    ):
+        self.region = region
+        self.ocr = ocr
+        self.interval = interval
+        self.mask_provider = mask_provider
+        self.region_provider = region_provider
+        self.visibility_check = visibility_check
+
+    def start(self):
+        return True
+
+    def stop(self):
+        pass
+
+    def poll(self, timeout=0.0):
+        return []
+
+    def reset(self):
+        pass
+
+
+class FakeServer:
+    source = SOURCE_RENPY
+
+    def __init__(self, token, port):
+        self.token = token
+        self.port = port
+
+    def start(self):
+        return True
+
+    def stop(self):
+        pass
+
+    def poll(self, timeout=0.0):
+        return []
+
+    def reset(self):
+        pass
+
+
+class FailingSource(FakeClipboard):
+    def start(self):
+        return False
+
+
+def _normalizer(region):
+    if isinstance(region, (list, tuple)) and len(region) == 4:
+        return tuple(region)
+    return None
+
+
+class RuntimeBuildTests(unittest.TestCase):
+    def _build(self, settings, state=None, ocr=object(), **kwargs):
+        return runtime_mod.build_hook_manager(
+            settings,
+            ocr=ocr,
+            load_state=kwargs.pop("load_state", lambda: state),
+            server_cls=kwargs.pop("server_cls", FakeServer),
+            clipboard_cls=kwargs.pop("clipboard_cls", FakeClipboard),
+            screen_cls=kwargs.pop("screen_cls", FakeScreen),
+            region_normalizer=kwargs.pop("region_normalizer", _normalizer),
+            window_rects_finder=kwargs.pop("window_rects_finder", lambda exes: []),
+        )
+
+    def test_is_hook_mode(self):
+        self.assertTrue(runtime_mod.is_hook_mode({}))
+        self.assertTrue(runtime_mod.is_hook_mode({"capture_mode": "hook"}))
+        self.assertFalse(runtime_mod.is_hook_mode({"capture_mode": "screenshot"}))
+        self.assertTrue(runtime_mod.is_hook_mode({"capture_mode": "unknown"}))
+
+    def test_describe_sources(self):
+        self.assertEqual(runtime_mod.describe_sources([]), "нет")
+        self.assertEqual(runtime_mod.describe_sources(["a", "", None, "b"]), "a, b")
+
+    def test_no_settings_means_no_sources(self):
+        runtime = self._build({})
+        self.assertEqual(runtime.manager.sources, [])
+        self.assertEqual(runtime.source_labels, [])
+        self.assertEqual(runtime.errors, [])
+
+    def test_state_without_hook_enabled_ignores_renpy(self):
+        state = {
+            "token": "secret",
+            "port": 5000,
+            "installations": [{"exe_name": "AQUA.exe"}],
+        }
+        runtime = self._build({"hook_renpy_enabled": False}, state=state)
+        self.assertEqual(runtime.manager.sources, [])
+        self.assertEqual(runtime.source_labels, [])
+
+    def test_all_sources_are_built_in_priority_order(self):
+        state = {
+            "token": "secret",
+            "port": 5000,
+            "installations": [{"exe_name": "AQUA.exe"}],
+        }
+        settings = {
+            "hook_clipboard_enabled": True,
+            "hook_screen_enabled": True,
+            "hook_screen_region": [10, 20, 300, 120],
+            "hook_renpy_enabled": True,
+        }
+        runtime = self._build(settings, state=state)
+        sources = runtime.manager.sources
+        self.assertEqual(len(sources), 3)
+        self.assertIsInstance(sources[0], FakeClipboard)
+        self.assertIsInstance(sources[1], FakeScreen)
+        self.assertIsInstance(sources[2], FakeServer)
+        self.assertEqual(
+            [source.source for source in sources],
+            [SOURCE_CLIPBOARD, SOURCE_SCREEN, SOURCE_RENPY],
+        )
+        self.assertEqual(
+            runtime.source_labels, ["буфер обмена", "авто-OCR области", "Ren'Py-хук"]
+        )
+        # Цель буфера берётся из установленной игры, если не задана в настройках.
+        self.assertEqual(sources[0].target_process, "AQUA.exe")
+        self.assertEqual(sources[1].region, (10, 20, 300, 120))
+        self.assertEqual(sources[2].token, "secret")
+        self.assertEqual(sources[2].port, 5000)
+
+    def test_explicit_clipboard_target_wins(self):
+        state = {
+            "token": "secret",
+            "port": 5000,
+            "installations": [{"exe_name": "AQUA.exe"}],
+        }
+        settings = {
+            "hook_clipboard_enabled": True,
+            "hook_clipboard_process": "MyGame.exe",
+            "hook_renpy_enabled": False,
+        }
+        runtime = self._build(settings, state=state)
+        self.assertEqual(runtime.manager.sources[0].target_process, "MyGame.exe")
+
+    def test_screen_without_region_reports_error(self):
+        settings = {"hook_screen_enabled": True, "hook_screen_region": None}
+        runtime = self._build(settings)
+        self.assertEqual(runtime.manager.sources, [])
+        self.assertTrue(any("область" in err for err in runtime.errors))
+
+    def test_screen_region_is_clipped_to_game_window(self):
+        state = {
+            "token": "secret",
+            "port": 5000,
+            "installations": [{"exe_name": "AQUA.exe"}],
+        }
+        settings = {
+            "hook_screen_enabled": True,
+            "hook_screen_region": [98, 966, 2001, 471],
+            "hook_renpy_enabled": False,
+        }
+        runtime = self._build(
+            settings, state=state,
+            window_rects_finder=lambda exes: [(0, 0, 2560, 1351)],
+        )
+        self.assertEqual(len(runtime.manager.sources), 1)
+        self.assertEqual(
+            runtime.manager.sources[0].region, (98, 966, 2001, 385)
+        )
+
+    def test_screen_region_outside_game_window_is_disabled(self):
+        state = {
+            "token": "secret",
+            "port": 5000,
+            "installations": [{"exe_name": "AQUA.exe"}],
+        }
+        settings = {
+            "hook_screen_enabled": True,
+            "hook_screen_region": [100, 1400, 500, 30],
+            "hook_renpy_enabled": False,
+        }
+        runtime = self._build(
+            settings, state=state,
+            window_rects_finder=lambda exes: [(0, 0, 2560, 1351)],
+        )
+        self.assertEqual(runtime.manager.sources, [])
+        self.assertTrue(any("не пересекается" in err for err in runtime.errors))
+
+    def test_screen_region_not_clipped_when_game_not_found(self):
+        state = {
+            "token": "secret",
+            "port": 5000,
+            "installations": [{"exe_name": "AQUA.exe"}],
+        }
+        settings = {
+            "hook_screen_enabled": True,
+            "hook_screen_region": [100, 100, 800, 300],
+            "hook_renpy_enabled": False,
+        }
+        runtime = self._build(
+            settings, state=state, window_rects_finder=lambda exes: []
+        )
+        self.assertEqual(runtime.manager.sources[0].region, (100, 100, 800, 300))
+
+    def test_region_provider_follows_game_window_after_launch(self):
+        state = {
+            "token": "secret",
+            "port": 5000,
+            "installations": [{"exe_name": "AQUA.exe"}],
+        }
+        settings = {
+            "hook_screen_enabled": True,
+            "hook_screen_region": [900, 600, 800, 300],
+            "hook_renpy_enabled": False,
+        }
+        calls = {"n": 0}
+
+        def finder(exes):
+            # На старте переводчика игра ещё не запущена; потом окно появилось.
+            return [] if calls["n"] == 0 else [(0, 0, 1000, 700)]
+
+        runtime = self._build(
+            settings, state=state, window_rects_finder=finder,
+        )
+        screen = runtime.manager.sources[0]
+        provider = screen.region_provider
+        self.assertIsNotNone(provider)
+        self.assertIsNotNone(screen.visibility_check)
+        self.assertEqual(provider(), (900, 600, 800, 300))
+        calls["n"] = 1
+        self.assertEqual(provider(), (900, 600, 100, 100))
+
+    def test_screen_without_ocr_reports_error(self):
+        settings = {"hook_screen_enabled": True, "hook_screen_region": [1, 2, 300, 100]}
+        runtime = self._build(settings, ocr=None)
+        self.assertEqual(runtime.manager.sources, [])
+        self.assertTrue(any("OCR" in err for err in runtime.errors))
+
+    def test_renpy_state_without_installations_is_silently_skipped(self):
+        runtime = self._build(
+            {"hook_renpy_enabled": True}, state={"token": "x", "port": 1, "installations": []}
+        )
+        self.assertEqual(runtime.manager.sources, [])
+        self.assertEqual(runtime.errors, [])
+
+    def test_broken_state_loader_does_not_crash(self):
+        def broken():
+            raise RuntimeError("bad json")
+
+        runtime = self._build({"hook_clipboard_enabled": True}, load_state=broken)
+        self.assertEqual(len(runtime.manager.sources), 1)
+
+    def test_start_failure_is_added_to_errors(self):
+        runtime = self._build(
+            {"hook_clipboard_enabled": True},
+            clipboard_cls=FailingSource,
+        )
+        errors = runtime.start()
+        self.assertTrue(any("не запустился" in err for err in errors))
+        runtime.close()
+
+    def test_start_success_and_close(self):
+        runtime = self._build({"hook_clipboard_enabled": True})
+        source = runtime.manager.sources[0]
+        self.assertEqual(runtime.start(), [])
+        self.assertTrue(source.started)
+        runtime.close()
+        self.assertTrue(source.stopped)
+        self.assertFalse(runtime.manager.running)
+
+
+if __name__ == "__main__":
+    unittest.main()

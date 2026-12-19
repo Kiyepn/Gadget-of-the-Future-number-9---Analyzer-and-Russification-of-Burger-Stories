@@ -59,6 +59,7 @@ _PAD_Y = 16
 
 # --- Win32-константы (применяются только на Windows) ---
 _GWL_EXSTYLE = -20
+_WDA_EXCLUDEFROMCAPTURE = 0x00000011
 _WS_EX_LAYERED = 0x00080000
 _WS_EX_TRANSPARENT = 0x00000020
 _WS_EX_TOOLWINDOW = 0x00000080
@@ -168,6 +169,33 @@ def _set_window_pos_topmost(hwnd):
         pass
 
 
+def _exclude_from_capture(hwnd, user32=None):
+    """Исключает окно из захвата экрана (Windows 10 2004+).
+
+    ``SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE)`` делает окно
+    невидимым для BitBlt/ImageGrab и Windows Graphics Capture: пользователь
+    карточку видит, а авто-OCR — нет. Так карточка перевода не попадает в
+    снимок и не перекрывает текст игры в OCR. На старых Windows функция может
+    быть недоступна/вернуть False — тогда остаётся запасная маска в
+    ScreenRegionSource (см. Overlay.get_bounds).
+    """
+    user32 = user32 if user32 is not None else _user32()
+    if not hwnd or user32 is None:
+        return False
+    try:
+        fn = user32.SetWindowDisplayAffinity
+        try:
+            fn.restype = ctypes.c_bool
+            fn.argtypes = [ctypes.c_void_p, ctypes.c_uint]
+        except Exception:
+            # У тестовых/обёрнутых функций атрибуты могут быть недоступны —
+            # это не мешает самому вызову.
+            pass
+        return bool(fn(ctypes.c_void_p(hwnd), _WDA_EXCLUDEFROMCAPTURE))
+    except Exception:
+        return False
+
+
 # ============ класс Overlay ============
 
 class Overlay:
@@ -191,6 +219,8 @@ class Overlay:
         self.canvas = None
         self._hwnd = 0
         self._parent_hwnd = 0
+        #: True, если окно исключено из захвата экрана (WDA_EXCLUDEFROMCAPTURE).
+        self._capture_excluded = False
         self._visible = False
         self._mode = None
         self._translation = ""
@@ -202,6 +232,10 @@ class Overlay:
         self._fade_after_id = None
         self._card_width = 640
         self._card_height = 80
+        #: Последняя геометрия карточки на экране (физические пиксели):
+        #: (x, y, width, height). Нужна авто-OCR, чтобы замаскировать
+        #: собственную карточку в снимке (см. ScreenRegionSource).
+        self._bounds = None
         self._opacity = 0.93
         self._font_size = 18
         self._width = 640
@@ -294,6 +328,24 @@ class Overlay:
     @property
     def is_running(self):
         return self._running
+
+    def get_bounds(self):
+        """Прямоугольник видимой карточки ``(x, y, w, h)`` или None.
+
+        Вызывается из потока захвата (не Tk). Чтение кортежа атомарно, а
+        обновляется он только в Tk-потоке; блокировка не нужна. Если карточка
+        скрыта/свёрнута, возвращается None — маскировать нечего.
+        """
+        if not self._visible:
+            return None
+        # Если окно исключено из захвата (Windows 10 2004+), маскировать нечего:
+        # ImageGrab и так не видит карточку, а маска закрыла бы текст игры под ней.
+        if self._capture_excluded:
+            return None
+        bounds = self._bounds
+        if not bounds:
+            return None
+        return bounds
 
 
 # ============ Tk-поток ============
@@ -399,6 +451,7 @@ class Overlay:
                 current = _get_window_long(parent, _GWL_EXSTYLE)
                 _set_window_long(parent, _GWL_EXSTYLE, current | _EX_STYLE_MASK)
                 _set_window_pos_topmost(parent)
+                self._capture_excluded = _exclude_from_capture(parent, user32)
 
             # Дочернее окно: всё, кроме WS_EX_LAYERED (см. комментарий выше).
             current = _get_window_long(hwnd, _GWL_EXSTYLE)
@@ -747,6 +800,7 @@ class Overlay:
         height = self._card_height + _SHADOW_OFFSET
         x, y = self._compute_position(width, height)
         self.root.geometry(f"{width}x{height}+{x}+{y}")
+        self._bounds = (int(x), int(y), int(width), int(height))
 
     def _compute_position(self, width, height):
         screen_w = self.root.winfo_screenwidth()
