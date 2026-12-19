@@ -444,6 +444,7 @@ POSITION_LABELS = {
     "Справа сверху": "top-right",
     "Слева снизу": "bottom-left",
     "Справа снизу": "bottom-right",
+    "Поверх текста игры (по области)": "region",
 }
 POSITION_KEYS = {v: k for k, v in POSITION_LABELS.items()}
 
@@ -1034,7 +1035,9 @@ class TranslatorLauncher(ctk.CTk):
                 "Выдели только область с диалогом внутри окна игры — переводчик сам "
                 "распознает её и покажет перевод. Лаунчер на время выбора "
                 "скрывается; лаунчер и панель задач в OCR маскируются. Работает "
-                "в режиме «Хуки»."
+                "в режиме «Хуки». Эту же область можно включить как место для "
+                "перевода поверх текста: «Оформление» → «Позиция» → «Поверх "
+                "текста игры (по области)»."
             ),
             font=ctk.CTkFont(size=11), text_color=MUTED,
             wraplength=520, justify="left",
@@ -1074,12 +1077,20 @@ class TranslatorLauncher(ctk.CTk):
         ).grid(row=0, column=0, sticky="w", pady=4)
         self.position_menu = ctk.CTkOptionMenu(
             grid, values=list(POSITION_LABELS.keys()),
-            command=lambda _v: self._schedule_persist(),
+            command=self._on_overlay_position_changed,
             fg_color=BG, button_color="#2a2a3a", button_hover_color="#3a3a4c",
             dropdown_fg_color=CARD, dropdown_hover_color="#2a2a3a",
             text_color=TEXT, font=ctk.CTkFont(size=13),
         )
         self.position_menu.grid(row=0, column=1, sticky="ew", padx=(12, 0), pady=4)
+
+        # Подсказка для режима «Поверх текста игры»: он использует область,
+        # выбранную в карточке «Захват текста». Для обычных позиций пустая.
+        self.position_hint = ctk.CTkLabel(
+            card, text="", font=ctk.CTkFont(size=11), text_color=MUTED,
+            wraplength=520, justify="left",
+        )
+        self.position_hint.pack(fill="x", padx=20, pady=(2, 0))
 
         # Тема — единая настройка: и лаунчер, и карточка перевода.
         ctk.CTkLabel(
@@ -1292,6 +1303,75 @@ class TranslatorLauncher(ctk.CTk):
         if extra is not None:
             extra.grid(row=row, column=2, sticky="w", padx=(10, 0))
 
+    # ------------------------------------------- позиция оверлея / поверх текста
+    def _overlay_position_value(self):
+        """Текущее значение overlay_position из меню (с безопасным фолбэком)."""
+        try:
+            return POSITION_LABELS.get(self.position_menu.get(), "bottom-center")
+        except Exception:
+            return "bottom-center"
+
+    def _on_overlay_position_changed(self, label=None):
+        """Смена позиции оверлея: сохранить и подсказать про область."""
+        self._schedule_persist()
+        self._update_position_hint()
+        try:
+            current = label if label is not None else self.position_menu.get()
+            position = POSITION_LABELS.get(current, "bottom-center")
+        except Exception:
+            position = "bottom-center"
+        if position != "region":
+            return
+        region = _region_values(
+            (_self_attr(self, "settings", None) or {}).get("hook_screen_region")
+        )
+        if not region:
+            self._set_status(
+                "Чтобы перевод лёг поверх текста игры, сначала выбери область "
+                "в карточке «Захват текста» → «Выбрать область…».",
+                kind="warn",
+            )
+        else:
+            self._set_status(
+                f"Перевод будет показан поверх текста игры в области "
+                f"{format_region(region)}. Держи окно игры на переднем плане.",
+                kind="info",
+            )
+
+    def _update_position_hint(self):
+        """Обновляет пояснение под выбором позиции (только для «поверх текста»)."""
+        hint = _self_attr(self, "position_hint", None)
+        if hint is None:
+            return
+        try:
+            current = self.position_menu.get()
+            position = POSITION_LABELS.get(current, "bottom-center")
+        except Exception:
+            position = "bottom-center"
+        if position != "region":
+            text = ""
+        else:
+            region = _region_values(
+                (_self_attr(self, "settings", None) or {}).get("hook_screen_region")
+            )
+            if region:
+                text = (
+                    f"Перевод займёт область {format_region(region)} — ровно поверх "
+                    "текста новеллы; под оверлеем его по-прежнему читает авто-OCR "
+                    "(нужен Windows 10 2004+). Показывается до следующей реплики, "
+                    "F7 — скрыть. Если текст приходит из Ren'Py-хука, авто-OCR можно "
+                    "выключить: область останется местом для перевода."
+                )
+            else:
+                text = (
+                    "Сначала выбери область в карточке «Захват текста» → "
+                    "«Выбрать область…»."
+                )
+        try:
+            hint.configure(text=text)
+        except Exception:
+            pass
+
     # ------------------------------------------------------- настройки -> UI
     def _apply_settings_to_ui(self):
         provider = self.settings.get("provider", "ollama")
@@ -1318,6 +1398,10 @@ class TranslatorLauncher(ctk.CTk):
             self._apply_capture_settings_to_ui()
         except Exception:
             pass
+        try:
+            self._update_position_hint()
+        except Exception:
+            pass
 
         if _is_elevated():
             self._set_status(
@@ -1341,9 +1425,7 @@ class TranslatorLauncher(ctk.CTk):
         return {
             "overlay_enabled": bool(self.overlay_enabled_var.get()),
             "overlay_show_source": bool(self.overlay_source_var.get()),
-            "overlay_position": POSITION_LABELS.get(
-                self.position_menu.get(), "bottom-center"
-            ),
+            "overlay_position": self._overlay_position_value(),
             "overlay_accent": self._theme,  # единая тема лаунчера и карточки перевода
             "overlay_opacity": round(float(self.opacity_value.get()), 2),
             "overlay_font_size": int(round(float(self.font_value.get()))),
@@ -2118,6 +2200,10 @@ class TranslatorLauncher(ctk.CTk):
                         except Exception:
                             pass
                     text = f"Область сохранена: {format_region(region)}."
+                    text += (
+                        " Хочешь перевод поверх текста игры? Выбери "
+                        "«Оформление» → «Позиция» → «Поверх текста игры»."
+                    )
                     if self._capture_mode() != "hook":
                         self._set_status(
                             text + " Сейчас режим «Win+Shift+S» — переключи на "
@@ -2132,6 +2218,7 @@ class TranslatorLauncher(ctk.CTk):
                         self, "info", "Область авто-OCR сохранена: %s",
                         format_region(region),
                     )
+                    self._update_position_hint()
                 return
 
             if payload and payload.get("cancelled"):
@@ -2185,9 +2272,17 @@ class TranslatorLauncher(ctk.CTk):
             except Exception:
                 pass
         self._update_region_label()
-        self._set_status(
-            "Область экрана сброшена. Авто-OCR области выключен.", kind="ok"
-        )
+        self._update_position_hint()
+        if self._overlay_position_value() == "region":
+            self._set_status(
+                "Область экрана сброшена. Авто-OCR области выключен, а режиму "
+                "«Поверх текста игры» снова нужна область — выбери её заново.",
+                kind="warn",
+            )
+        else:
+            self._set_status(
+                "Область экрана сброшена. Авто-OCR области выключен.", kind="ok"
+            )
 
     # ------------------------------------------------ Ollama: модель и скачивание
     def _preselect_ollama_model(self):

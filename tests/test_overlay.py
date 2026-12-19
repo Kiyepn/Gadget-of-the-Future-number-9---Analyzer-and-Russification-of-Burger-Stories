@@ -229,6 +229,109 @@ class OverlayTests(unittest.TestCase):
         overlay.stop()  # повторная остановка не должна падать
         self.assertFalse(overlay.is_running)
 
+    def test_region_position_matches_selected_area_and_persists(self):
+        """«Поверх текста игры»: окно = выбранной области, перевод не гаснет."""
+        import ctypes
+        import ctypes.wintypes as wt
+
+        user32 = ctypes.windll.user32
+        region = [100, 200, 800, 300]
+        overlay = self._start(
+            overlay_position="region", hook_screen_region=region,
+            overlay_duration=2.0, overlay_font_size=14,
+            overlay_show_source=True,
+        )
+        overlay.show_translation(
+            "Ryoshu: The payment is complete... we can proceed to the ninth district.",
+            "Рёсю: Оплата завершена... теперь мы можем пройти в девятый район города.",
+        )
+        time.sleep(0.5)
+        info = overlay.debug_hwnd_info()
+        self.assertTrue(info["region_mode"], "режим поверх текста не включился")
+        self.assertEqual(info["auto_hide_ms"], 0, "перевод поверх текста не должен гаснуть")
+        self.assertGreaterEqual(info["font_size"], 20, "шрифт не увеличен под область")
+        self.assertIsNotNone(info["tk_screen"])
+        self.assertIsNotNone(info["physical_screen"])
+        fx = info["tk_screen"][0] / info["physical_screen"][0]
+        fy = info["tk_screen"][1] / info["physical_screen"][1]
+        expected = (
+            round(region[0] * fx), round(region[1] * fy),
+            round(region[2] * fx), round(region[3] * fy),
+        )
+        self.assertEqual(info["region_tk"], expected)
+
+        rect = wt.RECT()
+        user32.GetWindowRect(wt.HWND(info["parent"]), ctypes.byref(rect))
+        self.assertAlmostEqual(rect.left, expected[0], delta=2)
+        self.assertAlmostEqual(rect.top, expected[1], delta=2)
+        self.assertAlmostEqual(rect.right - rect.left, expected[2], delta=2)
+        self.assertAlmostEqual(rect.bottom - rect.top, expected[3], delta=2)
+        # Окно действительно накрывает выбранную область в физических пикселях.
+        self.assertAlmostEqual(rect.left / fx, region[0], delta=3)
+        self.assertAlmostEqual(rect.top / fy, region[1], delta=3)
+        self.assertAlmostEqual((rect.right - rect.left) / fx, region[2], delta=3)
+        self.assertAlmostEqual((rect.bottom - rect.top) / fy, region[3], delta=3)
+
+        time.sleep(2.2)
+        self.assertTrue(
+            overlay.debug_hwnd_info()["visible"],
+            "перевод поверх текста скрылся по таймеру",
+        )
+
+    def test_region_position_without_region_falls_back_to_card(self):
+        overlay = self._start(
+            overlay_position="region", overlay_duration=30, overlay_font_size=18,
+        )
+        overlay.show_translation("Hello", "Привет")
+        time.sleep(0.4)
+        info = overlay.debug_hwnd_info()
+        self.assertFalse(info["region_mode"])
+        self.assertIsNone(info["region_tk"])
+        self.assertGreater(info["card_height"], 0)
+
+    def test_update_config_switches_to_region_live(self):
+        overlay = self._start(
+            overlay_position="bottom-center", overlay_duration=30,
+            hook_screen_region=[100, 200, 800, 300],
+        )
+        overlay.show_translation("Hello", "Привет")
+        overlay.update_config({"overlay_position": "region"})
+        time.sleep(0.5)
+        info = overlay.debug_hwnd_info()
+        self.assertTrue(info["region_mode"])
+        self.assertEqual(info["auto_hide_ms"], 0)
+        self.assertIsNotNone(info["region_tk"])
+
+
+class RegionGeometryHelperTests(unittest.TestCase):
+    """Чистые функции геометрии режима «поверх текста»."""
+
+    def test_physical_region_to_tk(self):
+        from brain.overlay import _physical_region_to_tk
+
+        self.assertEqual(
+            _physical_region_to_tk((100, 200, 800, 300), (0.8, 0.8)),
+            (80, 160, 640, 240),
+        )
+        self.assertEqual(
+            _physical_region_to_tk((98, 966, 2001, 471), (1.0, 1.0)),
+            (98, 966, 2001, 471),
+        )
+        self.assertEqual(
+            _physical_region_to_tk((-100, 50, 400, 200), (0.8, 0.8)),
+            (-80, 40, 320, 160),
+        )
+
+    def test_normalize_region(self):
+        from brain.overlay import _normalize_region
+
+        self.assertEqual(_normalize_region([1, 2, 300, 100]), (1, 2, 300, 100))
+        for bad in (
+            None, "x", [1, 2, 3], [1, 2, 10, 40], [1, 2, 300, 0],
+            [True, 2, 300, 100], [1, 2, "x", 100], [1, 2, 99999, 100],
+        ):
+            self.assertIsNone(_normalize_region(bad), bad)
+
 
 @unittest.skipUnless(WINDOWS, "оверлей использует Win32 API")
 @unittest.skipUnless(_have_tk(), "нет графической сессии для tkinter")

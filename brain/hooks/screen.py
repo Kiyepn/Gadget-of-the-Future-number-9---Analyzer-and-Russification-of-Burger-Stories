@@ -341,7 +341,9 @@ def find_game_window_rects(exe_names):
                     return True
                 width = int(rect.right - rect.left)
                 height = int(rect.bottom - rect.top)
-                if width >= 64 and height >= 64:
+                # Мелкие служебные окна игры (сплэши, всплывашки) не считаем
+                # окном новеллы: иначе область авто-OCR может «уехать» на них.
+                if width >= 160 and height >= 120:
                     item = (int(rect.left), int(rect.top), width, height)
                     if item not in rects:
                         rects.append(item)

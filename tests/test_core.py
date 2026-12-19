@@ -82,6 +82,11 @@ class SettingsTests(TempDataDirCase):
         self.assertEqual(saved["provider"], "ollama")
         self.assertEqual(saved["ocr_gpu"], "auto")
 
+    def test_region_overlay_position_is_preserved(self):
+        saved = settings_mod.save_settings({"overlay_position": "region"})
+        self.assertEqual(saved["overlay_position"], "region")
+        self.assertIn("region", settings_mod.OVERLAY_POSITIONS)
+
     def test_api_key_is_encrypted_at_rest(self):
         settings_mod.save_settings({"api_key": "sk-secret-123"})
         with open(settings_mod.settings_path(), "r", encoding="utf-8") as f:

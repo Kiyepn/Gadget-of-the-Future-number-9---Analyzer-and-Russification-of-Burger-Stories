@@ -1400,6 +1400,7 @@ class RegionSelectionTests(unittest.TestCase):
         self.assertEqual(kind, "ok")
         self.assertIn("Область сохранена: 800×240 в (100, 700)", text)
         self.assertIn("Авто-OCR области включён", text)
+        self.assertIn("Поверх текста игры", text)
         stub._persist_overlay.assert_called_once()
 
     def test_region_in_screenshot_mode_warns_about_mode(self):
@@ -1946,6 +1947,50 @@ class ClipboardToggleHintTests(unittest.TestCase):
         stub._on_clipboard_toggle()
         text, _kind = status_of(stub)
         self.assertIn("выключен", text)
+
+
+class OverlayRegionUITests(unittest.TestCase):
+    """Позиция «Поверх текста игры»: подсказки и связь с выбранной областью."""
+
+    LABEL = "Поверх текста игры (по области)"
+
+    def _stub(self, region=None):
+        stub = CaptureStub({"hook_screen_region": region})
+        stub.position_menu = mock.Mock()
+        stub.position_menu.get.return_value = self.LABEL
+        stub.position_hint = StubLabel()
+        return stub
+
+    def test_position_label_maps_to_region(self):
+        self.assertEqual(launcher.POSITION_LABELS[self.LABEL], "region")
+        self.assertEqual(launcher.POSITION_KEYS["region"], self.LABEL)
+
+    def test_hint_and_status_with_region(self):
+        stub = self._stub([100, 700, 800, 240])
+        stub._update_position_hint()
+        self.assertIn("800×240", stub.position_hint.text)
+        self.assertIn("поверх", stub.position_hint.text.lower())
+        stub._on_overlay_position_changed(self.LABEL)
+        text, kind = status_of(stub)
+        self.assertEqual(kind, "info")
+        self.assertIn("800×240", text)
+        self.assertIn("поверх текста", text)
+        stub._schedule_persist.assert_called_once()
+
+    def test_without_region_warns_and_hint_explains(self):
+        stub = self._stub(None)
+        stub._update_position_hint()
+        self.assertIn("Сначала выбери область", stub.position_hint.text)
+        stub._on_overlay_position_changed(self.LABEL)
+        text, kind = status_of(stub)
+        self.assertEqual(kind, "warn")
+        self.assertIn("сначала выбери область", text)
+
+    def test_non_region_position_clears_hint(self):
+        stub = self._stub([100, 700, 800, 240])
+        stub.position_menu.get.return_value = "Снизу по центру"
+        stub._update_position_hint()
+        self.assertEqual(stub.position_hint.text, "")
 
 
 if __name__ == "__main__":

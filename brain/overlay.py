@@ -90,11 +90,15 @@ _DEFAULTS = {
     "overlay_duration": 12.0,
     "overlay_show_source": True,
     "overlay_accent": "violet",
+    "hook_screen_region": None,
 }
 
 _POSITIONS = (
     "bottom-center", "top-center", "center",
     "top-left", "top-right", "bottom-left", "bottom-right",
+    # v1.7.0+: перевод поверх текста новеллы — окно занимает область,
+    # выбранную для авто-OCR (hook_screen_region).
+    "region",
 )
 
 
@@ -116,6 +120,114 @@ def _clamp_int(value, low, high, fallback):
     except (TypeError, ValueError):
         return fallback
     return max(low, min(high, number))
+
+
+def _normalize_region(value):
+    """Проверяет ``[x, y, w, h]`` (физические пиксели) как в brain/settings."""
+    if not isinstance(value, (list, tuple)) or len(value) != 4:
+        return None
+    try:
+        x, y, width, height = (
+            int(item) for item in value
+        )
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if any(isinstance(item, bool) for item in value):
+        return None
+    if abs(x) > 20000 or abs(y) > 20000:
+        return None
+    if width < 16 or height < 16 or width > 20000 or height > 20000:
+        return None
+    return (x, y, width, height)
+
+
+def _physical_screen_size():
+    """Физический размер основного экрана (не зависит от DPI-виртуализации)."""
+    if not _is_windows():
+        return None
+    try:
+        import ctypes.wintypes as wt
+
+        class _DEVMODEW(ctypes.Structure):
+            _fields_ = [
+                ("dmDeviceName", wt.WCHAR * 32),
+                ("dmSpecVersion", wt.WORD),
+                ("dmDriverVersion", wt.WORD),
+                ("dmSize", wt.WORD),
+                ("dmDriverExtra", wt.WORD),
+                ("dmFields", wt.DWORD),
+                ("dmPositionX", ctypes.c_long),
+                ("dmPositionY", ctypes.c_long),
+                ("dmDisplayOrientation", wt.DWORD),
+                ("dmDisplayFixedOutput", wt.DWORD),
+                ("dmColor", wt.SHORT),
+                ("dmDuplex", wt.SHORT),
+                ("dmYResolution", wt.SHORT),
+                ("dmTTOption", wt.SHORT),
+                ("dmCollate", wt.SHORT),
+                ("dmFormName", wt.WCHAR * 32),
+                ("dmLogPixels", wt.WORD),
+                ("dmBitsPerPel", wt.DWORD),
+                ("dmPelsWidth", wt.DWORD),
+                ("dmPelsHeight", wt.DWORD),
+                ("dmDisplayFlags", wt.DWORD),
+                ("dmDisplayFrequency", wt.DWORD),
+                ("dmICMMethod", wt.DWORD),
+                ("dmICMIntent", wt.DWORD),
+                ("dmMediaType", wt.DWORD),
+                ("dmDitherType", wt.DWORD),
+                ("dmReserved1", wt.DWORD),
+                ("dmReserved2", wt.DWORD),
+                ("dmPanningWidth", wt.DWORD),
+                ("dmPanningHeight", wt.DWORD),
+            ]
+
+        dm = _DEVMODEW()
+        dm.dmSize = ctypes.sizeof(_DEVMODEW)
+        user32 = ctypes.windll.user32
+        if user32.EnumDisplaySettingsW(None, -1, ctypes.byref(dm)):
+            width, height = int(dm.dmPelsWidth), int(dm.dmPelsHeight)
+            if width > 0 and height > 0:
+                return (width, height)
+    except Exception:
+        pass
+    return None
+
+
+def _screen_scale_factors(tk_width, tk_height):
+    """Множители physical -> Tk-координаты для основного экрана.
+
+    В DPI-осведомлённом процессе (main.py вызывает SetProcessDpiAwareness)
+    Tk уже работает в физических пикселях — множитель 1.0. В тестах и
+    сторонних запусках без DPI awareness Tk возвращает логические пиксели
+    (например, 2048×1152 при экране 2560×1440) — пересчитываем область.
+    """
+    try:
+        tk_width = int(tk_width)
+        tk_height = int(tk_height)
+    except (TypeError, ValueError):
+        return (1.0, 1.0)
+    physical = _physical_screen_size()
+    if not physical or tk_width <= 0 or tk_height <= 0:
+        return (1.0, 1.0)
+    fx = float(tk_width) / float(physical[0])
+    fy = float(tk_height) / float(physical[1])
+    # Защита от неожиданных значений (виртуальный экран, смена разрешения).
+    if not (0.25 <= fx <= 4.0 and 0.25 <= fy <= 4.0):
+        return (1.0, 1.0)
+    return (fx, fy)
+
+
+def _physical_region_to_tk(region, scale=(1.0, 1.0)):
+    """Переводит область physical-пикселей в координаты Tk."""
+    x, y, width, height = region
+    fx, fy = scale
+    return (
+        int(round(x * fx)),
+        int(round(y * fy)),
+        max(16, int(round(width * fx))),
+        max(16, int(round(height * fy))),
+    )
 
 
 def _user32():
@@ -243,6 +355,12 @@ class Overlay:
         self._show_source = True
         self._accent = "violet"
         self._position = "bottom-center"
+        #: Область для режима «Поверх текста игры»: физические пиксели и
+        #: прямоугольник окна в координатах Tk (None, пока не показано).
+        self._region = None
+        self._region_window = None
+        self._warned_no_wda = False
+        self._last_font_size = 18
 
     def start(self, timeout=8.0):
         if self._running and self._thread and self._thread.is_alive():
@@ -317,6 +435,15 @@ class Overlay:
             "opacity": self._settings.get("overlay_opacity", 0.93),
             "position": self._settings.get("overlay_position", "bottom-center"),
             "last_text": "",
+            "region_mode": False,
+            "region": None,
+            "region_tk": None,
+            "auto_hide_ms": 0,
+            "font_size": self._settings.get("overlay_font_size", 18),
+            "card_width": 0,
+            "card_height": 0,
+            "tk_screen": None,
+            "physical_screen": None,
         }
         if not self._running:
             return result
@@ -346,6 +473,10 @@ class Overlay:
         if not bounds:
             return None
         return bounds
+
+    def _region_mode_active(self):
+        """Активен ли режим «перевод поверх текста» (только Tk-поток)."""
+        return self._position == "region" and self._region is not None
 
 
 # ============ Tk-поток ============
@@ -406,6 +537,12 @@ class Overlay:
         self._show_source = bool(settings.get("overlay_show_source", True))
         accent = str(settings.get("overlay_accent") or "violet")
         self._accent = accent if accent in ACCENTS else "violet"
+        self._region = _normalize_region(settings.get("hook_screen_region"))
+        if self._position == "region" and self._region is None:
+            log.warning(
+                "Оверлей: выбрано «Поверх текста игры», но область не задана — "
+                "использую обычную позицию."
+            )
 
     def _build_window(self):
         root = self.root
@@ -452,6 +589,17 @@ class Overlay:
                 _set_window_long(parent, _GWL_EXSTYLE, current | _EX_STYLE_MASK)
                 _set_window_pos_topmost(parent)
                 self._capture_excluded = _exclude_from_capture(parent, user32)
+                if (
+                    self._region_mode_active()
+                    and not self._capture_excluded
+                    and not self._warned_no_wda
+                ):
+                    self._warned_no_wda = True
+                    log.warning(
+                        "Оверлей поверх текста: WDA_EXCLUDEFROMCAPTURE недоступен "
+                        "(нужна Windows 10 2004+). Авто-OCR под оверлеем не сможет "
+                        "читать игру; Ren'Py-хук и буфер обмена продолжат работать."
+                    )
 
             # Дочернее окно: всё, кроме WS_EX_LAYERED (см. комментарий выше).
             current = _get_window_long(hwnd, _GWL_EXSTYLE)
@@ -515,7 +663,11 @@ class Overlay:
         self._source = source or ""
         self._status_text = ""
         self._status_kind = "info"
-        self._auto_hide_ms = int(self._duration * 1000)
+        # Поверх текста новеллы перевод — это «заплатка» на тексте: держим её
+        # до следующей реплики/F7, а не прячем по таймеру.
+        self._auto_hide_ms = (
+            0 if self._region_mode_active() else int(self._duration * 1000)
+        )
         self._show()
 
     def _handle_show_status(self, text, kind, duration):
@@ -539,10 +691,22 @@ class Overlay:
         for key in (
             "overlay_position", "overlay_opacity", "overlay_font_size",
             "overlay_width", "overlay_duration", "overlay_show_source", "overlay_accent",
+            "hook_screen_region",
         ):
-            if key in settings and settings[key] is not None:
+            if key in settings and (key == "hook_screen_region" or settings[key] is not None):
                 self._settings[key] = settings[key]
         self._read_settings()
+        if self._visible and self._mode == "translation":
+            # Переключение в «поверх текста» / обратно должно сразу менять
+            # поведение автоскрытия, не дожидаясь следующей реплики.
+            self._cancel_hide()
+            self._auto_hide_ms = (
+                0 if self._region_mode_active() else int(self._duration * 1000)
+            )
+            if self._auto_hide_ms > 0:
+                self._hide_after_id = self.root.after(
+                    int(self._auto_hide_ms), self._on_auto_hide
+                )
         if self._visible:
             try:
                 self.root.attributes("-alpha", self._opacity)
@@ -566,6 +730,21 @@ class Overlay:
         result["last_text"] = (
             self._translation if self._mode == "translation" else self._status_text
         )
+        result["region_mode"] = self._region_mode_active()
+        result["region"] = self._region
+        result["region_tk"] = self._region_window
+        result["auto_hide_ms"] = self._auto_hide_ms
+        result["font_size"] = self._last_font_size
+        result["card_width"] = self._card_width
+        result["card_height"] = self._card_height
+        try:
+            result["tk_screen"] = (
+                int(self.root.winfo_screenwidth()),
+                int(self.root.winfo_screenheight()),
+            )
+        except Exception:
+            result["tk_screen"] = None
+        result["physical_screen"] = _physical_screen_size()
         result["geometry"] = ""
         result["hwnd"] = 0
         result["parent"] = self._parent_hwnd or 0
@@ -703,10 +882,13 @@ class Overlay:
             return STATUS_ERROR
         return ACCENTS.get(self._accent, ACCENTS["violet"])
 
-    def _truncate_source(self, text, wrap):
+    def _truncate_source(self, text, wrap, font_size=None):
         if not text:
             return ""
-        font_size = max(11, self._font_size - 5)
+        if font_size is None:
+            font_size = max(11, self._font_size - 5)
+        else:
+            font_size = max(11, int(font_size))
         chars_per_line = max(20, int(wrap / (font_size * 0.55)))
         limit = chars_per_line * 2
         if len(text) > limit:
@@ -716,6 +898,12 @@ class Overlay:
     def _draw(self):
         if self.canvas is None:
             return
+        self._region_window = None
+        if self._position == "region" and self._region is not None:
+            region_rect = self._region_tk_rect()
+            if region_rect is not None:
+                self._draw_region(region_rect)
+                return
         canvas = self.canvas
         canvas.delete("all")
 
@@ -777,6 +965,7 @@ class Overlay:
 
         canvas.config(width=width + _SHADOW_OFFSET, height=card_height + _SHADOW_OFFSET)
         self._card_height = card_height
+        self._last_font_size = self._font_size
         self._apply_geometry()
 
     @staticmethod
@@ -793,8 +982,137 @@ class Overlay:
         ]
         return canvas.create_polygon(points, smooth=True, splinesteps=28, **kwargs)
 
+    def _region_tk_rect(self):
+        """Область перевода в координатах Tk (учитывает DPI-масштаб)."""
+        if self.root is None or not self._region:
+            return None
+        try:
+            tk_width = int(self.root.winfo_screenwidth())
+            tk_height = int(self.root.winfo_screenheight())
+        except Exception:
+            return None
+        scale = _screen_scale_factors(tk_width, tk_height)
+        return _physical_region_to_tk(self._region, scale)
+
+    def _draw_region(self, rect):
+        """Рисует перевод «поверх текста новеллы» в области пользователя.
+
+        Окно занимает ровно выбранную область (x, y, w, h), а текст
+        автоматически подбирает размер шрифта, чтобы поместиться в неё.
+        Это не карточка в углу, а слой перевода на месте оригинального текста.
+        """
+        if self.canvas is None or self.root is None:
+            return
+        canvas = self.canvas
+        x, y, win_w, win_h = (int(value) for value in rect)
+        win_w = max(64, win_w)
+        win_h = max(48, win_h)
+        card_w = max(48, win_w - _SHADOW_OFFSET)
+        card_h = max(32, win_h - _SHADOW_OFFSET)
+        wrap = max(40, card_w - 2 * _PAD_X)
+        accent = self._accent_color()
+        header = "ГАДЖЕТ БУДУЩЕГО · v" + __version__
+        content_top = _PAD_Y + 18
+        bottom_limit = card_h - _PAD_Y
+
+        # В режиме «поверх текста» область обычно большая: увеличиваем шрифт,
+        # чтобы перевод занимал её, а не терялся мелкой карточкой. Для статусов
+        # оставляем базовый размер и при необходимости уменьшаем ниже.
+        if self._mode == "translation":
+            auto_size = int(round(min(card_h, 900) * 0.10))
+            font_size = max(11, min(40, max(self._font_size, auto_size)))
+        else:
+            font_size = self._font_size
+        min_font = 11
+        show_source = bool(
+            self._mode == "translation" and self._show_source and self._source
+        )
+        translation = self._translation or ""
+        status_text = self._status_text or ""
+
+        def _draw_content(with_source):
+            canvas.delete("all")
+            canvas.create_text(
+                _PAD_X, _PAD_Y + 4, text=header, anchor="nw",
+                font=("Segoe UI", 10, "bold"), fill=MUTED, tags="text",
+            )
+            if self._mode == "status":
+                canvas.create_text(
+                    _PAD_X, content_top, text=status_text, anchor="nw",
+                    font=("Segoe UI", font_size), fill=TEXT,
+                    width=wrap, justify="left", tags=("text", "content"),
+                )
+            else:
+                main_item = canvas.create_text(
+                    _PAD_X, content_top, text=translation, anchor="nw",
+                    font=("Segoe UI", font_size), fill=TEXT,
+                    width=wrap, justify="left", tags=("text", "content"),
+                )
+                if with_source:
+                    self.root.update_idletasks()
+                    bbox = canvas.bbox(main_item)
+                    main_bottom = bbox[3] if bbox else content_top
+                    source_font_size = max(11, font_size - 5)
+                    source_text = "EN: " + self._truncate_source(
+                        self._source, wrap, source_font_size
+                    )
+                    canvas.create_text(
+                        _PAD_X, main_bottom + 8, text=source_text, anchor="nw",
+                        font=("Segoe UI", source_font_size), fill=MUTED,
+                        width=wrap, justify="left", tags=("text", "content"),
+                    )
+            self.root.update_idletasks()
+            bbox = canvas.bbox("content")
+            return (bbox[3] if bbox else content_top), bbox
+
+        # Автоподбор: сначала пробуем с оригиналом, затем без него, затем
+        # уменьшаем шрифт до 11 px. Так длинный перевод не вылезает за область.
+        while True:
+            bottom, bbox = _draw_content(show_source)
+            if bottom <= bottom_limit:
+                break
+            if show_source:
+                show_source = False
+                continue
+            if font_size > min_font:
+                font_size = max(min_font, font_size - 2)
+                continue
+            break
+
+        # Вертикально центрируем текст под заголовком, если осталось место.
+        bbox = canvas.bbox("content")
+        if bbox:
+            available = bottom_limit - content_top
+            content_h = bbox[3] - bbox[1]
+            shift = max(0, (available - content_h) // 2)
+            if shift:
+                canvas.move("content", 0, shift)
+
+        self._rounded_poly(
+            canvas, _SHADOW_OFFSET, _SHADOW_OFFSET,
+            card_w + _SHADOW_OFFSET, card_h + _SHADOW_OFFSET,
+            _CARD_RADIUS, fill="#000000", outline="", tags="shadow",
+        )
+        self._rounded_poly(
+            canvas, 0, 0, card_w, card_h, _CARD_RADIUS,
+            fill=CARD, outline=accent, width=2, tags="card",
+        )
+        canvas.tag_lower("card")
+        canvas.tag_lower("shadow")
+        canvas.config(width=win_w, height=win_h)
+        self._card_width = card_w
+        self._card_height = card_h
+        self._last_font_size = font_size
+        self._region_window = (x, y, win_w, win_h)
+        self._apply_geometry()
+
     def _apply_geometry(self):
         if self.root is None:
+            return
+        if self._region_window is not None:
+            x, y, width, height = self._region_window
+            self.root.geometry(f"{width}x{height}+{x}+{y}")
+            self._bounds = (int(x), int(y), int(width), int(height))
             return
         width = self._card_width + _SHADOW_OFFSET
         height = self._card_height + _SHADOW_OFFSET

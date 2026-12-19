@@ -65,6 +65,9 @@ DEFAULT_SETTINGS = {
 OVERLAY_POSITIONS = (
     "bottom-center", "top-center", "center",
     "top-left", "top-right", "bottom-left", "bottom-right",
+    # v1.7.0: перевод поверх текста новеллы — окно занимает область
+    # hook_screen_region (выбранную в лаунчере для авто-OCR).
+    "region",
 )
 OVERLAY_ACCENTS = ("violet", "blue", "green", "orange", "crimson", "mono")
 LAUNCHER_THEMES = ("violet", "blue", "green", "orange", "crimson", "mono")
