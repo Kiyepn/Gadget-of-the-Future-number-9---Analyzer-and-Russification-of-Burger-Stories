@@ -153,8 +153,12 @@ try { Wait-Process -Name $AppName -Timeout 10 -ErrorAction SilentlyContinue } ca
 # dist\GadgetOfTheFuture\data лежат settings.json (с API-ключом), память,
 # глоссарий и кэш. Без этого каждая пересборка стирала настройки тестировщика.
 $PortableDataNames = @(
-    "settings.json", "memory.json", "characters.json", "glossary.json", "web_cache.json"
+    "settings.json", "memory.json", "characters.json", "glossary.json", "web_cache.json",
+    # Состояние Ren'Py-хука и журнал тоже пользовательские: без них пересборка
+    # «забывала» установленный хук и стирала историю диагностики.
+    "renpy_hook.json", "gadget.log"
 )
+$PortableDataDirs = @("hook-backups")
 $PortableBackup = Join-Path $env:TEMP "gadgetofuture_portable_backup"
 $SavedPortable = @()
 $portableDataDir = Join-Path $DistDir "data"
@@ -168,6 +172,13 @@ if (Test-Path -LiteralPath $portableDataDir) {
         if (Test-Path -LiteralPath $source) {
             Copy-Item -LiteralPath $source -Destination (Join-Path $PortableBackup $fileName) -Force -ErrorAction SilentlyContinue
             $SavedPortable += $fileName
+        }
+    }
+    foreach ($dirName in $PortableDataDirs) {
+        $source = Join-Path $portableDataDir $dirName
+        if (Test-Path -LiteralPath $source -PathType Container) {
+            Copy-Item -LiteralPath $source -Destination (Join-Path $PortableBackup $dirName) -Recurse -Force -ErrorAction SilentlyContinue
+            $SavedPortable += $dirName
         }
     }
     if ($SavedPortable.Count) {
@@ -363,7 +374,7 @@ if ($SavedPortable.Count -and (Test-Path -LiteralPath $PortableBackup)) {
     foreach ($fileName in $SavedPortable) {
         $source = Join-Path $PortableBackup $fileName
         if (Test-Path -LiteralPath $source) {
-            Copy-Item -LiteralPath $source -Destination (Join-Path $dataDir $fileName) -Force -ErrorAction SilentlyContinue
+            Copy-Item -LiteralPath $source -Destination (Join-Path $dataDir $fileName) -Recurse -Force -ErrorAction SilentlyContinue
         }
     }
     Write-Ok ("Вернул данные тестировщика в dist\...\data: " + ($SavedPortable -join ", "))

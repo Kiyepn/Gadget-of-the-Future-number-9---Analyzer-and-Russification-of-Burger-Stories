@@ -32,7 +32,7 @@ import sys
 import time
 
 from .base import SOURCE_SCREEN, TextEvent, TextSource
-from .cleaning import same_utterance_key, text_key
+from .cleaning import same_utterance_key, strip_ocr_tail_noise, text_key
 
 log = logging.getLogger("brain.hooks.screen")
 #: Логгер по умолчанию для экземпляров ScreenRegionSource (параметр log
@@ -751,8 +751,9 @@ class ScreenRegionSource(TextSource):
         # не отдаём её в перевод (иначе один и тот же текст анализируется
         # заново каждые несколько секунд). Канонизируем более полный вариант.
         if self._last_text:
-            previous_key = text_key("", self._last_text)
-            current_key = text_key("", text)
+            # Сравниваем без хвостового мусора OCR (O/C/U после кавычки и т.п.).
+            previous_key = text_key("", strip_ocr_tail_noise(self._last_text))
+            current_key = text_key("", strip_ocr_tail_noise(text))
             if same_utterance_key(previous_key, current_key):
                 if len(current_key) > len(previous_key):
                     self._last_text = text

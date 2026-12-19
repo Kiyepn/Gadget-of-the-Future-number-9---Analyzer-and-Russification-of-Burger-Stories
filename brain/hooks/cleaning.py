@@ -106,6 +106,13 @@ _OWN_UI_LINE_RE = re.compile(
     r"авто-ocr\s+област",
     re.IGNORECASE,
 )
+#: Хвостовой «мусор» OCR после закрывающей кавычки/знака конца предложения:
+#: одиночная буква (``"Um, sure." O`` / ``"Um, sure."C`` / ``Yes. O``).
+#: В AQUA это, например, мигающий индикатор «далее», который OCR читает как
+#: O/C/U; из-за него одна и та же короткая реплика получала новый ключ.
+_OCR_TAIL_NOISE_RE = re.compile(
+    r'(?:(?<=["\'»”’])\s*[A-Za-z]|(?<=[.!?…])\s+[A-Za-z])\s*$'
+)
 
 
 def strip_renpy_markup(text):
@@ -220,6 +227,22 @@ def strip_own_ui_lines(text):
     value = str(text or "")
     lines = [line for line in value.split("\n") if not _OWN_UI_LINE_RE.search(line)]
     return "\n".join(lines).strip()
+
+
+def strip_ocr_tail_noise(text):
+    """Убирает одиночную букву-«дрожание» OCR в конце реплики.
+
+    Срабатывает только после закрывающей кавычки (``"..." O`` / ``"..."C``)
+    или после знака конца предложения с пробелом (``Yes. O``). Обычный текст,
+    имя говорящего после кавычек и короткие ответы без такого хвоста не
+    затрагиваются.
+    """
+    value = str(text or "").rstrip()
+    previous = None
+    while value and value != previous:
+        previous = value
+        value = _OCR_TAIL_NOISE_RE.sub("", value).rstrip()
+    return value
 
 
 def text_key(speaker, text):
@@ -362,6 +385,11 @@ def clean_event(event, config=None):
     if speaker:
         # Некоторые игры кладут имя в what или используют «Имя:» в who.
         speaker = speaker.rstrip(":").strip()
+
+    if source == SOURCE_SCREEN:
+        # Мигающий индикатор «далее» OCR читает как O/C/U после кавычки:
+        # "Um, sure. I guess so." O / C / O. Это не часть реплики.
+        text = strip_ocr_tail_noise(text)
 
     if not text:
         return None, REASON_EMPTY

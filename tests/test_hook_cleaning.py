@@ -428,6 +428,34 @@ class PipelineTests(unittest.TestCase):
             )
             self.assertIsNone(pipe.poll(now=3.0 + index))
 
+    def test_short_ocr_tail_noise_is_one_line(self):
+        """Случай из журнала: "Um, sure. I guess so." O / C / U — одна реплика."""
+        pipe = self._pipeline(screen_stable_seconds=0.1, dedupe_window=5.0)
+        first = '"Um, sure. I guess so." O'
+        variants = (
+            '"Um, sure. I guess so."C',
+            '"Um, sure. I guess so."O',
+            '"Um, sure. I guess so." O',
+        )
+        pipe.ingest(TextEvent(text=first, source=SOURCE_SCREEN), now=0.0)
+        event = pipe.poll(now=0.1)
+        self.assertIsNotNone(event)
+        self.assertEqual(event.text, '"Um, sure. I guess so."')
+        for index, variant in enumerate(variants, start=1):
+            self.assertEqual(
+                pipe.ingest(
+                    TextEvent(text=variant, source=SOURCE_SCREEN), now=1.0 + index
+                ),
+                REASON_DUPLICATE,
+                variant,
+            )
+            self.assertIsNone(pipe.poll(now=2.0 + index), variant)
+        # Строка висит на экране дольше окна — всё равно дубль.
+        self.assertEqual(
+            pipe.ingest(TextEvent(text=variants[0], source=SOURCE_SCREEN), now=100.0),
+            REASON_DUPLICATE,
+        )
+
     def test_same_short_line_after_other_line_is_allowed_on_screen(self):
         pipe = self._pipeline(screen_stable_seconds=0.1, dedupe_window=10.0)
         pipe.ingest(TextEvent(text="Yes.", source=SOURCE_SCREEN), now=0.0)
@@ -465,6 +493,29 @@ class PipelineTests(unittest.TestCase):
 
 
 class SameUtteranceKeyTests(unittest.TestCase):
+    def test_trailing_ocr_letter_is_stripped_before_key(self):
+        first = cleaning.text_key(
+            "", cleaning.strip_ocr_tail_noise('"Um, sure. I guess so." O')
+        )
+        second = cleaning.text_key(
+            "", cleaning.strip_ocr_tail_noise('"Um, sure. I guess so."C')
+        )
+        self.assertEqual(first, second)
+        self.assertEqual(first, "um sure i guess so")
+
+    def test_tail_noise_cleanup_does_not_touch_normal_text(self):
+        self.assertEqual(
+            cleaning.strip_ocr_tail_noise('"Um, sure. I guess so."'),
+            '"Um, sure. I guess so."',
+        )
+        self.assertEqual(
+            cleaning.strip_ocr_tail_noise("Yes. O"), "Yes."
+        )
+        self.assertEqual(
+            cleaning.strip_ocr_tail_noise('"But in this case..."O Rintaro'),
+            '"But in this case..."O Rintaro',
+        )
+
     def test_ocr_tail_noise_is_same(self):
         first = cleaning.text_key("", "\"But in this case, by 'unknown' ...\"O Rintaro")
         second = cleaning.text_key("", "\"But in this case, by 'unknown'...\"C Rintaro")

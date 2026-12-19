@@ -422,6 +422,24 @@ class ScreenSourceTests(ScreenSourceTestBase):
         self.clock.advance(0.7)
         self.assertEqual([event.text for event in source.poll()], [new_line])
 
+    def test_ocr_short_line_tail_letter_is_not_emitted(self):
+        """Журнал 19.12: "Um, sure. I guess so." O / C / O / C — одна реплика."""
+        first = '"Um, sure. I guess so." O'
+        variants = (
+            '"Um, sure. I guess so."C',
+            '"Um, sure. I guess so."O',
+            '"Um, sure. I guess so." O',
+        )
+        new_line = "Sure, take as many as you want."
+        source = self.make_source(results=[first, *variants, new_line])
+        source.start()
+        self.assertEqual([event.text for event in source.poll()], [first])
+        for _ in variants:
+            self.clock.advance(0.7)
+            self.assertEqual(source.poll(), [], "одиночная буква после кавычки — шум OCR")
+        self.clock.advance(0.7)
+        self.assertEqual([event.text for event in source.poll()], [new_line])
+
     def test_interval_gating(self):
         source = self.make_source(results=["Hello", "Hello", "World"])
         source.start()
