@@ -1350,5 +1350,106 @@ class RegionSelectNoGuiTests(ResultFileTestBase):
         self.assertIn("tkinter", err.getvalue())
 
 
+class FrameChangeSkipTests(unittest.TestCase):
+    """Дешёвая проверка кадра до WinOCR (v1.8.0)."""
+
+    def setUp(self):
+        from PIL import Image
+
+        self.Image = Image
+        self.clock = FakeClock(100.0)
+        self.log = FakeLog()
+        self.grabber = None
+        self.ocr = None
+
+    def _image(self, color="black", dot=None):
+        image = self.Image.new("RGB", (120, 48), color)
+        if dot is not None:
+            image.putpixel(dot, (255, 255, 255))
+        return image
+
+    def _source(self, outcomes, results):
+        self.grabber = SequenceGrabber(outcomes)
+        self.ocr = FakeOCR(results)
+        self.source = ScreenRegionSource(
+            (10, 20, 300, 120), self.ocr, interval=0.7,
+            grabber=self.grabber, clock=self.clock, log=self.log,
+        )
+        self.source.start()
+        return self.source
+
+    def test_same_frame_skips_second_ocr(self):
+        image = self._image("black")
+        source = self._source([image, image, image], ["Hello", "Changed"])
+        self.assertEqual(len(source.poll()), 1)
+        self.assertEqual(len(self.ocr.images), 1)
+        self.clock.advance(0.8)
+        self.assertEqual(source.poll(), [])
+        self.assertEqual(len(self.ocr.images), 1, "WinOCR не должен вызываться повторно")
+        self.clock.advance(0.8)
+        self.assertEqual(source.poll(), [])
+        self.assertEqual(len(self.ocr.images), 1)
+
+    def test_changed_frame_runs_ocr(self):
+        first = self._image("black")
+        second = self._image("white")
+        source = self._source([first, first, second], ["Hello", "Changed"])
+        self.assertEqual([e.text for e in source.poll()], ["Hello"])
+        self.clock.advance(0.8)
+        source.poll()
+        self.assertEqual(len(self.ocr.images), 1)
+        self.clock.advance(0.8)
+        events = source.poll()
+        self.assertEqual([e.text for e in events], ["Changed"])
+        self.assertEqual(len(self.ocr.images), 2)
+
+    def test_tiny_noise_does_not_rerun_ocr(self):
+        first = self._image("black")
+        noisy = self._image("black", dot=(60, 20))
+        source = self._source([first, noisy, noisy], ["Hello", "Changed"])
+        self.assertEqual(len(source.poll()), 1)
+        self.clock.advance(0.8)
+        self.assertEqual(source.poll(), [])
+        self.assertEqual(len(self.ocr.images), 1, "одиночный шумный пиксель — не смена кадра")
+
+    def test_reset_forces_ocr_on_same_frame(self):
+        image = self._image("black")
+        source = self._source([image, image, image], ["Hello", "Hello"])
+        self.assertEqual(len(source.poll()), 1)
+        self.clock.advance(0.8)
+        source.poll()
+        self.assertEqual(len(self.ocr.images), 1)
+        source.reset()
+        self.clock.advance(0.8)
+        events = source.poll()
+        self.assertEqual([e.text for e in events], ["Hello"])
+        self.assertEqual(len(self.ocr.images), 2)
+
+    def test_ocr_error_does_not_cache_frame(self):
+        image = self._image("black")
+        source = self._source(
+            [image, image, image], [RuntimeError("ocr down"), "Hello"]
+        )
+        self.assertEqual(source.poll(), [])
+        self.assertEqual(len(self.ocr.images), 1)
+        self.clock.advance(0.8)
+        events = source.poll()
+        self.assertEqual([e.text for e in events], ["Hello"])
+        self.assertEqual(len(self.ocr.images), 2)
+
+    def test_signature_helpers(self):
+        first = screen_mod.frame_signature(self._image("black"))
+        same = screen_mod.frame_signature(self._image("black"))
+        other = screen_mod.frame_signature(self._image("white"))
+        self.assertIsNotNone(first)
+        self.assertEqual(len(first), 32 * 32)
+        self.assertFalse(screen_mod.frame_changed(first, same))
+        self.assertTrue(screen_mod.frame_changed(first, other))
+        self.assertIsNone(screen_mod.frame_signature("fake-image"))
+        self.assertTrue(screen_mod.frame_changed(None, first))
+        self.assertTrue(screen_mod.frame_changed(first, None))
+        self.assertTrue(screen_mod.frame_changed(b"abc", b"ab"))
+
+
 if __name__ == "__main__":
     unittest.main()

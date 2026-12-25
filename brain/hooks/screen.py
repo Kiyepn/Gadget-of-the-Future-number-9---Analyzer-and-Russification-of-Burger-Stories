@@ -55,8 +55,51 @@ MAX_INTERVAL = 5.0
 #: Как часто максимум писать в журнал об ошибке снимка/OCR (секунды).
 ERROR_LOG_INTERVAL = 10.0
 
+#: Размер уменьшенной копии для дешёвой проверки «кадр изменился?».
+FRAME_SIGNATURE_SIZE = (32, 32)
+#: Средняя попиксельная разница 0..255, выше которой кадр считается новым.
+#: Небольшой шум/мигающий курсор не должны перезапускать WinOCR.
+FRAME_DIFF_THRESHOLD = 1.5
+
 #: OpenProcess: доступ к полному имени образа процесса (Windows Vista+).
 _PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+
+
+def frame_signature(image, size=FRAME_SIGNATURE_SIZE):
+    """Дешёвый «отпечаток» кадра: 32×32 grayscale bytes (или None).
+
+    Не перцептивный хэш в строгом смысле, а уменьшенная копия: её средняя
+    попиксельная разница хорошо ловит смену реплики и игнорирует мелкий шум.
+    Для не-PIL объектов (тесты, неожиданный grabber) возвращает None —
+    вызывающий код тогда просто делает OCR, как раньше.
+    """
+    try:
+        from PIL import Image
+
+        if not isinstance(image, Image.Image):
+            return None
+        resampling = getattr(Image, "Resampling", Image)
+        method = getattr(resampling, "BILINEAR", getattr(Image, "BILINEAR", 1))
+        return image.convert("L").resize(tuple(size), method).tobytes()
+    except Exception:
+        return None
+
+
+def frame_changed(previous, current, threshold=FRAME_DIFF_THRESHOLD):
+    """True, если кадр заметно изменился (или отпечаток недоступен).
+
+    None/несовпадающие размеры/ошибки — безопасный ответ True: лучше лишний
+    раз вызвать OCR, чем пропустить новую реплику.
+    """
+    if previous is None or current is None:
+        return True
+    try:
+        if len(previous) != len(current) or not current:
+            return True
+        total = sum(abs(a - b) for a, b in zip(previous, current))
+        return (total / float(len(current))) > float(threshold)
+    except Exception:
+        return True
 
 
 def _as_int(value):
@@ -648,6 +691,9 @@ class ScreenRegionSource(TextSource):
         # None — ещё ни разу не читали; "" — последний кадр был пустым.
         self._last_text = None
         self._last_tick = None
+        # Отпечаток последнего успешно распознанного кадра (32×32 grayscale).
+        # Если новый снимок не отличается, WinOCR не вызываем.
+        self._frame_signature = None
         # Время последней записи в журнал по каждому виду ошибки ("grab"/"ocr").
         self._error_logged_at = {}
 
@@ -681,6 +727,7 @@ class ScreenRegionSource(TextSource):
         # Сброс состояния: первый снимок делается сразу, а не через interval.
         self._last_text = None
         self._last_tick = None
+        self._frame_signature = None
         self._log.info(
             "OCR области: запуск (%s, интервал %.2f с).",
             region_to_text(self._region),
@@ -703,6 +750,7 @@ class ScreenRegionSource(TextSource):
         """
         self._last_text = None
         self._last_tick = None
+        self._frame_signature = None
 
     def poll(self, timeout=0.0):
         """Неблокирующе возвращает список новых событий (0 или 1)."""
@@ -719,6 +767,7 @@ class ScreenRegionSource(TextSource):
                 provided = self._region
             if provided != self._region:
                 self._region = provided
+                self._frame_signature = None
                 if provided is not None:
                     self._log.info(
                         "OCR области: область ограничена окном игры (%s).",
@@ -767,14 +816,31 @@ class ScreenRegionSource(TextSource):
                 "mask", "OCR области: не удалось замаскировать карточку: %s", exc, now
             )
 
+        # Дешёвая проверка до OCR: на статичном кадре WinOCR не вызываем.
+        # Сравниваем уменьшенные grayscale-копии; мелкий шум не считается
+        # изменением. Если подменить grabber не-PIL объектом (тесты), signature
+        # равен None и поведение остаётся прежним.
+        signature = frame_signature(image)
+        if signature is not None and not frame_changed(
+            self._frame_signature, signature
+        ):
+            self._log.debug(
+                "OCR области: кадр не изменился — OCR пропущен."
+            )
+            return []
+
         try:
             raw = self._ocr.extract_text(image)
         except Exception as exc:
+            # Не кэшируем подпись: при временной ошибке OCR повторим и на том
+            # же кадре, а не сочтём его «уже обработанным».
+            self._frame_signature = None
             self._warn_rate_limited(
                 "ocr", "OCR области: распознавание не удалось: %s", exc, now
             )
             return []
 
+        self._frame_signature = signature
         text = "" if raw is None else str(raw)
         if not text.strip():
             # Пустой кадр запоминаем: когда текст появится снова, это будет

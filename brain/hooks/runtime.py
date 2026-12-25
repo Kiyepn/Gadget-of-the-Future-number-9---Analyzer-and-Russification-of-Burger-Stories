@@ -17,7 +17,7 @@ from .manager import HookManager
 
 log = logging.getLogger(__name__)
 
-DEFAULT_HOOK_SOURCES_ORDER = ("clipboard", "screen", "renpy")
+DEFAULT_HOOK_SOURCES_ORDER = ("clipboard", "screen", "textractor", "renpy")
 
 
 def is_hook_mode(settings):
@@ -81,6 +81,46 @@ def _installations(state):
     return [item for item in items if isinstance(item, dict)]
 
 
+def resolve_textractor_exe(configured=""):
+    """Ищет TextractorCLI.exe: явный путь, рядом с лаунчером, в data/ или PATH.
+
+    ``configured`` может быть путём к TextractorCLI.exe или папке с ним.
+    Возвращает абсолютный путь к существующему файлу или ``""``.
+    """
+    import os
+    import shutil
+
+    value = str(configured or "").strip().strip('"').strip("'")
+    candidates = []
+    if value:
+        value = os.path.expandvars(os.path.expanduser(value))
+        candidates.append(value)
+        if not value.lower().endswith(".exe"):
+            candidates.append(os.path.join(value, "TextractorCLI.exe"))
+    else:
+        try:
+            from brain.paths import app_root, data_file
+
+            root = app_root()
+            candidates.extend([
+                os.path.join(root, "TextractorCLI.exe"),
+                os.path.join(root, "Textractor", "TextractorCLI.exe"),
+                data_file("TextractorCLI.exe"),
+            ])
+        except Exception:
+            pass
+        found = shutil.which("TextractorCLI.exe") or shutil.which("TextractorCLI")
+        if found:
+            candidates.append(found)
+    for candidate in candidates:
+        try:
+            if candidate and os.path.isfile(candidate):
+                return os.path.abspath(candidate)
+        except OSError:
+            continue
+    return ""
+
+
 def build_hook_manager(
     settings,
     ocr=None,
@@ -95,6 +135,7 @@ def build_hook_manager(
     overlay_bounds=None,
     mask_rects=None,
     window_rects_finder=None,
+    textractor_cls=None,
 ):
     """Собирает HookManager из настроек. Не запускает источники (см. start())."""
     settings = dict(settings or {})
@@ -247,6 +288,49 @@ def build_hook_manager(
             except Exception as exc:
                 log.exception("Не удалось создать источник «авто-OCR области»")
                 errors.append(f"авто-OCR области: {exc}")
+
+    # --- 2b. TextractorCLI (нативные Win32-движки: Steins;Gate, Kirikiri…) ---
+    if bool(settings.get("hook_textractor_enabled")):
+        configured = str(settings.get("hook_textractor_path") or "").strip()
+        exe = resolve_textractor_exe(configured)
+        try:
+            pid = int(settings.get("hook_textractor_pid") or 0)
+        except (TypeError, ValueError):
+            pid = 0
+        process_name = str(settings.get("hook_textractor_process") or "").strip()
+        hook = str(settings.get("hook_textractor_hook") or "").strip()
+        if not exe:
+            if configured:
+                message = (
+                    "Textractor: TextractorCLI.exe не найден по пути "
+                    f"«{configured}» — проверь hook_textractor_path"
+                )
+            else:
+                message = (
+                    "Textractor: TextractorCLI.exe не найден — положи его рядом "
+                    "с лаунчером или укажи hook_textractor_path"
+                )
+            errors.append(message)
+            log.warning(message)
+        elif not pid and not process_name:
+            message = (
+                "Textractor: не задан процесс игры — укажи hook_textractor_process "
+                "(например, Game.exe) или hook_textractor_pid"
+            )
+            errors.append(message)
+            log.warning(message)
+        else:
+            try:
+                if textractor_cls is None:
+                    from .textractor import TextractorSource as textractor_cls
+                source = textractor_cls(
+                    exe, pid=pid, process_name=process_name, hook=hook
+                )
+                sources.append(source)
+                labels.append(SOURCE_LABELS["textractor"])
+            except Exception as exc:
+                log.exception("Не удалось создать источник «Textractor»")
+                errors.append(f"Textractor: {exc}")
 
     # --- 3. Ren'Py-хук (если установлен в игру) ---
     if bool(settings.get("hook_renpy_enabled", True)):

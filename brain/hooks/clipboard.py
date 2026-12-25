@@ -11,9 +11,15 @@ Ctrl+C в игре кладут текущую реплику в буфер об
     включён ``hook_clipboard_enabled``; сам по себе ничего не читает);
   * при старте запоминает номер последовательности буфера и никогда не отдаёт
     то, что лежало в буфере до включения;
-  * при заданном ``target_process`` отдаёт текст, только если владелец буфера
-    или активное окно — процесс игры; короткое «окно доверия» покрывает
-    медленный опрос и неизвестного владельца;
+  * при заданном ``target_process`` отдаёт текст, если владелец буфера или
+    активное окно — процесс игры, а также если текст положил процесс-хукер
+    (Textractor/TextractorCLI/LunaTranslator* — см.
+    ``CAPTURE_HELPER_PROCESSES``), даже когда фокус не на игре; короткое
+    «окно доверия» покрывает медленный опрос и неизвестного владельца;
+  * если ``target_process`` сам является процессом-хукером (LunaTranslator.exe,
+    Textractor.exe), текст принимается, когда владелец буфера — хукер или
+    неизвестен (``""``), даже если активное окно — игра; чужой не-helper
+    владелец отклоняется;
   * без ``target_process`` принимает текст от любых процессов, кроме наших
     собственных (лаунчер, переводчик, оверлей), — а ссылки/код/кириллицу
     дополнительно отсекает CleaningPipeline;
@@ -41,6 +47,17 @@ log = logging.getLogger(__name__)
 
 CF_TEXT = 1
 CF_UNICODETEXT = 13
+
+#: Процессы-хукеры, которые кладут в буфер переведённый/захваченный текст игры.
+#: Им доверяем при заданном target_process (игре), даже если фокус не на игре.
+#: Сравнение идёт по ``process_key`` (регистр и .exe не важны).
+CAPTURE_HELPER_PROCESSES = (
+    "Textractor.exe",
+    "TextractorCLI.exe",
+    "LunaTranslator.exe",
+    "LunaTranslator_admin.exe",
+    "LunaTranslator_debug.exe",
+)
 
 _PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 #: Сколько раз пробуем открыть буфер, если его держит другой процесс.
@@ -352,7 +369,13 @@ class ClipboardSource(TextSource):
     Защита от посторонних данных:
 
       * ``target_process`` задан — принимаем, только если владелец буфера или
-        активное окно совпадает с целью (с учётом ``grace_seconds``);
+        активное окно совпадает с целью (с учётом ``grace_seconds``), либо
+        владелец/активное окно — процесс-хукер из
+        ``CAPTURE_HELPER_PROCESSES`` (Textractor/LunaTranslator); свои
+        процессы отклоняются всегда;
+      * ``target_process`` сам является процессом-хукером — принимаем, если
+        владелец буфера — хукер или неизвестен (``""``), даже когда активное
+        окно — игра; чужой не-helper владелец отклоняется;
       * ``target_process`` пуст — принимаем всё, кроме процессов из
         ``own_processes`` (по умолчанию наш exe и GadgetOfTheFuture.exe).
 
@@ -378,6 +401,9 @@ class ClipboardSource(TextSource):
 
         self._target_process = clean_process_name(target_process)
         self._target_key = process_key(self._target_process)
+        self._helper_keys = frozenset(
+            process_key(name) for name in CAPTURE_HELPER_PROCESSES
+        )
 
         # --- свои процессы (только для режима без цели) ---
         if own_processes is None:
@@ -572,8 +598,22 @@ class ClipboardSource(TextSource):
         owner_key = process_key(owner)
         foreground_key = process_key(foreground)
         target = self._target_key
+        helper = self._helper_keys
+        own = self._own_keys
+        target_is_helper = target in helper
 
         if target:
+            if target_is_helper:
+                # Цель — сам хукер (LunaTranslator.exe/Textractor.exe): решает
+                # владелец буфера. Свой процесс не принимаем никогда.
+                if owner_key in own or foreground_key in own:
+                    self._log_own_rejected(owner, foreground, now)
+                    return False
+                if owner_key in helper or not owner_key:
+                    return True
+                self._log_foreign_rejected(owner, foreground, now)
+                return False
+
             # Активное окно — цель: запоминаем момент для окна доверия.
             if foreground_key == target:
                 self._target_seen_at = now
@@ -581,9 +621,13 @@ class ClipboardSource(TextSource):
                 return True
             # Свои процессы не принимаем даже в окне доверия: иначе Ctrl+C в
             # лаунчере/переводчике сразу после игры ушёл бы в перевод.
-            if owner_key in self._own_keys or foreground_key in self._own_keys:
+            if owner_key in own or foreground_key in own:
                 self._log_own_rejected(owner, foreground, now)
                 return False
+            # Textractor/TextractorCLI/LunaTranslator — штатные хукеры: они
+            # кладут в буфер текст игры, даже если фокус остался на них.
+            if owner_key in helper or foreground_key in helper:
+                return True
             # Владелец неизвестен или опрос опоздал: игра была активна
             # совсем недавно — доверяем в пределах grace_seconds.
             seen_at = self._target_seen_at
@@ -594,7 +638,7 @@ class ClipboardSource(TextSource):
 
         # Цель не задана: пропускаем только свои процессы, остальное отсеют
         # фильтры CleaningPipeline (ссылки, код, кириллица, подписи UI).
-        if owner_key in self._own_keys or foreground_key in self._own_keys:
+        if owner_key in own or foreground_key in own:
             self._log_own_rejected(owner, foreground, now)
             return False
         return True
@@ -689,18 +733,29 @@ class ClipboardSource(TextSource):
 
     def _mode_description(self):
         if self._target_process:
+            if self._target_key in self._helper_keys:
+                return (
+                    f"из «{self._target_process}» (владелец — хукер или неизвестен; "
+                    f"окно доверия {self._grace_seconds:g} с)"
+                )
             return (
                 f"только из «{self._target_process}» (владелец буфера или активное "
-                f"окно; окно доверия {self._grace_seconds:g} с)"
+                f"окно, а также Textractor/LunaTranslator; "
+                f"окно доверия {self._grace_seconds:g} с)"
             )
         own = ", ".join(self._own_processes) if self._own_processes else "список пуст"
         return f"любое приложение, кроме своих процессов ({own})"
 
     def describe(self):
         if self._target_process:
+            if self._target_key in self._helper_keys:
+                return (
+                    f"{self.name}: из «{self._target_process}» "
+                    f"(владелец — хукер или неизвестен)"
+                )
             return (
                 f"{self.name}: только из «{self._target_process}» "
-                f"(окно доверия {self._grace_seconds:g} с)"
+                f"(или Textractor/LunaTranslator; окно доверия {self._grace_seconds:g} с)"
             )
         own = ", ".join(self._own_processes) if self._own_processes else "—"
         return f"{self.name}: все приложения, кроме своих ({own})"

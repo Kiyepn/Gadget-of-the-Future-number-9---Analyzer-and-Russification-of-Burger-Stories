@@ -3,6 +3,7 @@
 
 import os
 import sys
+import tempfile
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -102,6 +103,7 @@ class RuntimeBuildTests(unittest.TestCase):
             screen_cls=kwargs.pop("screen_cls", FakeScreen),
             region_normalizer=kwargs.pop("region_normalizer", _normalizer),
             window_rects_finder=kwargs.pop("window_rects_finder", lambda exes: []),
+            textractor_cls=kwargs.pop("textractor_cls", None),
         )
 
     def test_is_hook_mode(self):
@@ -313,6 +315,117 @@ class RuntimeBuildTests(unittest.TestCase):
         runtime.close()
         self.assertTrue(source.stopped)
         self.assertFalse(runtime.manager.running)
+
+
+class FakeTextractor:
+    source = "textractor"
+
+    def __init__(self, exe_path, pid=0, process_name="", hook=""):
+        self.exe_path = exe_path
+        self.pid = pid
+        self.process_name = process_name
+        self.hook = hook
+
+    def start(self):
+        return True
+
+    def stop(self):
+        pass
+
+    def poll(self, timeout=0.0):
+        return []
+
+    def reset(self):
+        pass
+
+
+class TextractorRuntimeTests(unittest.TestCase):
+    """Сборка источника TextractorCLI (v1.8.0)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix="gadget_textractor_")
+        self.exe = os.path.join(self.tmp.name, "TextractorCLI.exe")
+        with open(self.exe, "wb") as handle:
+            handle.write(b"MZ")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _build(self, settings, **kwargs):
+        return runtime_mod.build_hook_manager(
+            settings,
+            ocr=object(),
+            load_state=lambda: None,
+            server_cls=FakeServer,
+            clipboard_cls=FakeClipboard,
+            screen_cls=FakeScreen,
+            region_normalizer=_normalizer,
+            window_rects_finder=lambda exes: [],
+            textractor_cls=kwargs.pop("textractor_cls", FakeTextractor),
+        )
+
+    def test_source_built_with_exe_process_and_hook(self):
+        runtime = self._build({
+            "hook_textractor_enabled": True,
+            "hook_textractor_path": self.exe,
+            "hook_textractor_process": "Game.exe",
+            "hook_textractor_hook": "HSN-*",
+        })
+        self.assertEqual(runtime.errors, [])
+        self.assertEqual(len(runtime.manager.sources), 1)
+        source = runtime.manager.sources[0]
+        self.assertIsInstance(source, FakeTextractor)
+        self.assertEqual(source.exe_path, self.exe)
+        self.assertEqual(source.pid, 0)
+        self.assertEqual(source.process_name, "Game.exe")
+        self.assertEqual(source.hook, "HSN-*")
+        self.assertEqual(runtime.source_labels, ["Textractor"])
+        runtime.close()
+
+    def test_explicit_pid_is_passed(self):
+        runtime = self._build({
+            "hook_textractor_enabled": True,
+            "hook_textractor_path": self.exe,
+            "hook_textractor_pid": 4321,
+            "hook_textractor_process": "Game.exe",
+        })
+        self.assertEqual(runtime.manager.sources[0].pid, 4321)
+        self.assertEqual(runtime.manager.sources[0].process_name, "Game.exe")
+
+    def test_directory_path_is_resolved_to_cli(self):
+        runtime = self._build({
+            "hook_textractor_enabled": True,
+            "hook_textractor_path": self.tmp.name,
+            "hook_textractor_process": "Game.exe",
+        })
+        self.assertEqual(runtime.manager.sources[0].exe_path, self.exe)
+
+    def test_missing_cli_reported_and_no_source(self):
+        runtime = self._build({
+            "hook_textractor_enabled": True,
+            "hook_textractor_path": os.path.join(self.tmp.name, "nope.exe"),
+            "hook_textractor_process": "Game.exe",
+        })
+        self.assertEqual(runtime.manager.sources, [])
+        self.assertTrue(any("TextractorCLI.exe не найден" in e for e in runtime.errors))
+
+    def test_missing_process_reported_and_no_source(self):
+        runtime = self._build({
+            "hook_textractor_enabled": True,
+            "hook_textractor_path": self.exe,
+        })
+        self.assertEqual(runtime.manager.sources, [])
+        self.assertTrue(any("не задан процесс" in e for e in runtime.errors))
+
+    def test_library_order_places_textractor_before_renpy(self):
+        self.assertLess(
+            runtime_mod.DEFAULT_HOOK_SOURCES_ORDER.index("textractor"),
+            runtime_mod.DEFAULT_HOOK_SOURCES_ORDER.index("renpy"),
+        )
+
+    def test_resolve_textractor_exe_rejects_missing(self):
+        missing = os.path.join(self.tmp.name, "missing.exe")
+        self.assertEqual(runtime_mod.resolve_textractor_exe(missing), "")
 
 
 if __name__ == "__main__":

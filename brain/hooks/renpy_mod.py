@@ -201,8 +201,11 @@ def _gadget_hook_setup():
     # вытесняются, и в очереди остаются только последние — она не растёт
     # безгранично и не тормозит игру.
     _gadget_max_pending = 8
+    # Сколько секунд придерживать фрагмент с {nw} в ожидании пары {fast}.
+    _gadget_hold_seconds = 0.8
     _gadget_state = {
         "pending": [],
+        "held": None,
         "last_key": None,
         "last_at": 0.0,
     }
@@ -212,24 +215,46 @@ def _gadget_hook_setup():
     # значит display_say, вызванный изнутри него, второй раз её не пишет.
     _gadget_local = threading.local()
 
-    def _gadget_message(_gadget_kind, _gadget_speaker, _gadget_text):
-        return {
+    def _gadget_normalize_mode(_gadget_value):
+        """Режим показа: только "adv" или "nvl" (по умолчанию "adv")."""
+        try:
+            _gadget_mode = _gadget_as_text(_gadget_value).strip().lower()
+        except Exception:
+            _gadget_mode = ""
+        return "nvl" if _gadget_mode == "nvl" else "adv"
+
+    def _gadget_message(
+        _gadget_type,
+        _gadget_speaker,
+        _gadget_text,
+        _gadget_kind=None,
+        _gadget_mode=None,
+    ):
+        _gadget_payload = {
             "v": 1,
             "token": _gadget_token,
-            "type": _gadget_kind,
+            "type": _gadget_type,
             "speaker": _gadget_speaker,
             "text": _gadget_text,
+            "engine": "renpy",
+            "kind": _gadget_kind or (
+                "dialogue" if _gadget_speaker else "narration"
+            ),
+            "meta": {"mode": _gadget_normalize_mode(_gadget_mode)},
         }
+        return _gadget_payload
+
+    def _gadget_enqueue_locked(_gadget_payload):
+        # Вызывается под _gadget_lock.
+        _gadget_pending = _gadget_state["pending"]
+        _gadget_pending.append(_gadget_payload)
+        if len(_gadget_pending) > _gadget_max_pending:
+            del _gadget_pending[: len(_gadget_pending) - _gadget_max_pending]
 
     def _gadget_enqueue(_gadget_payload):
         try:
             with _gadget_lock:
-                _gadget_pending = _gadget_state["pending"]
-                _gadget_pending.append(_gadget_payload)
-                if len(_gadget_pending) > _gadget_max_pending:
-                    del _gadget_pending[
-                        : len(_gadget_pending) - _gadget_max_pending
-                    ]
+                _gadget_enqueue_locked(_gadget_payload)
                 _gadget_wake.set()
         except Exception:
             pass
@@ -275,43 +300,240 @@ def _gadget_hook_setup():
             pass
         while True:
             try:
-                _gadget_wake.wait()
-                while True:
-                    with _gadget_lock:
-                        if _gadget_state["pending"]:
-                            _gadget_payload = _gadget_state["pending"].pop(0)
+                _gadget_payload = None
+                _gadget_wait = None
+                with _gadget_lock:
+                    if _gadget_state["pending"]:
+                        _gadget_payload = _gadget_state["pending"].pop(0)
+                    elif _gadget_state["held"] is not None:
+                        # Фрагмент с {nw} придержан до 0.8 с: если пара {fast}
+                        # не пришла — отправляем его по таймауту.
+                        _gadget_elapsed = time.time() - _gadget_state["held"]["at"]
+                        if _gadget_elapsed >= _gadget_hold_seconds:
+                            _gadget_payload = _gadget_state["held"]["payload"]
+                            _gadget_state["held"] = None
                         else:
-                            _gadget_payload = None
-                            _gadget_wake.clear()
-                    if _gadget_payload is None:
-                        break
+                            _gadget_wait = max(
+                                0.01, _gadget_hold_seconds - _gadget_elapsed
+                            )
+                    if (
+                        _gadget_payload is None
+                        and not _gadget_state["pending"]
+                        and _gadget_state["held"] is None
+                    ):
+                        _gadget_wake.clear()
+                if _gadget_payload is not None:
                     _gadget_send_once(_gadget_payload)
+                    continue
+                _gadget_wake.wait(_gadget_wait)
             except Exception:
                 try:
                     time.sleep(0.05)
                 except Exception:
                     pass
 
-    def _gadget_capture(_gadget_who, _gadget_what):
+    def _gadget_substitute(_gadget_text):
+        """Подставляет [переменные] Ren'Py; при сбое — исходный текст."""
+        if not _gadget_text or "[" not in _gadget_text:
+            return _gadget_text
+        _gadget_sub = None
+        try:
+            if _gadget_exports is not None:
+                _gadget_sub = getattr(_gadget_exports, "substitute", None)
+        except Exception:
+            _gadget_sub = None
+        if not callable(_gadget_sub):
+            try:
+                _gadget_substitutions = sys.modules.get("renpy.substitutions")
+                if _gadget_substitutions is None and _gadget_pkg is not None:
+                    _gadget_substitutions = getattr(
+                        _gadget_pkg, "substitutions", None
+                    )
+                _gadget_sub = getattr(_gadget_substitutions, "substitute", None)
+            except Exception:
+                _gadget_sub = None
+        if not callable(_gadget_sub):
+            return _gadget_text
+        try:
+            try:
+                _gadget_result = _gadget_sub(_gadget_text, translate=False)
+            except TypeError:
+                # Старые версии Ren'Py могли не знать translate=.
+                _gadget_result = _gadget_sub(_gadget_text)
+        except Exception:
+            return _gadget_text
+        if isinstance(_gadget_result, bytes):
+            try:
+                _gadget_result = _gadget_result.decode("utf-8", "replace")
+            except Exception:
+                return _gadget_text
+        # renpy.substitutions.substitute() возвращает кортеж (текст, ...);
+        # exports.substitute() — строку. Поддерживаем оба варианта.
+        if isinstance(_gadget_result, (list, tuple)):
+            if not _gadget_result:
+                return _gadget_text
+            _gadget_result = _gadget_result[0]
+        if not isinstance(_gadget_result, _gadget_string_types):
+            return _gadget_text
+        return _gadget_as_text(_gadget_result)
+
+    _gadget_control_tags = ("w", "p", "nw", "fast", "done")
+
+    def _gadget_tag_name(_gadget_inner):
+        _gadget_name = _gadget_inner.strip().lower()
+        for _gadget_sep in ("=", ":"):
+            _gadget_pos = _gadget_name.find(_gadget_sep)
+            if _gadget_pos >= 0:
+                _gadget_name = _gadget_name[:_gadget_pos].strip()
+        return _gadget_name
+
+    def _gadget_tags(_gadget_text):
+        """Список (имя, начало, конец) тегов {...}; «{{» — не тег."""
+        _gadget_found = []
+        _gadget_index = 0
+        _gadget_length = len(_gadget_text)
+        while _gadget_index < _gadget_length:
+            if _gadget_text[_gadget_index] != "{":
+                _gadget_index += 1
+                continue
+            if (
+                _gadget_index + 1 < _gadget_length
+                and _gadget_text[_gadget_index + 1] == "{"
+            ):
+                _gadget_index += 2
+                continue
+            _gadget_close = _gadget_text.find("}", _gadget_index + 1)
+            if _gadget_close < 0:
+                break
+            _gadget_inner = _gadget_text[_gadget_index + 1:_gadget_close]
+            if "{" in _gadget_inner:
+                _gadget_index += 1
+                continue
+            _gadget_found.append(
+                (
+                    _gadget_tag_name(_gadget_inner),
+                    _gadget_index,
+                    _gadget_close + 1,
+                )
+            )
+            _gadget_index = _gadget_close + 1
+        return _gadget_found
+
+    def _gadget_has_tag(_gadget_text, _gadget_name):
+        for _gadget_item in _gadget_tags(_gadget_text):
+            if _gadget_item[0] == _gadget_name:
+                return True
+        return False
+
+    def _gadget_cut_at_done(_gadget_text):
+        """Текст до {done}: всё после {done} игнорируется."""
+        for _gadget_item in _gadget_tags(_gadget_text):
+            if _gadget_item[0] == "done":
+                return _gadget_text[:_gadget_item[1]]
+        return _gadget_text
+
+    def _gadget_clean_text(_gadget_text, _gadget_drop_all=False):
+        """Убирает {w}/{p}/{nw}/{fast}/{done}; для меню — вообще все теги."""
+        _gadget_out = []
+        _gadget_last = 0
+        for _gadget_item in _gadget_tags(_gadget_text):
+            _gadget_name, _gadget_start, _gadget_end = _gadget_item
+            if _gadget_name == "done":
+                _gadget_out.append(_gadget_text[_gadget_last:_gadget_start])
+                _gadget_last = len(_gadget_text)
+                break
+            if _gadget_drop_all or _gadget_name in _gadget_control_tags:
+                _gadget_out.append(_gadget_text[_gadget_last:_gadget_start])
+                _gadget_last = _gadget_end
+        if _gadget_last < len(_gadget_text):
+            _gadget_out.append(_gadget_text[_gadget_last:])
+        return "".join(_gadget_out)
+
+    def _gadget_capture(_gadget_who, _gadget_what, _gadget_mode=None):
         try:
             _gadget_speaker = _gadget_as_text(_gadget_who).strip()
-            _gadget_text = _gadget_as_text(_gadget_what).strip()
-            if not _gadget_text:
+            _gadget_raw = _gadget_as_text(_gadget_what)
+            if not _gadget_raw.strip():
                 return
+            # display_say/do_display получают ещё не интерполированный what.
+            _gadget_raw = _gadget_substitute(_gadget_raw)
+            _gadget_raw = _gadget_cut_at_done(_gadget_raw)
+            if not _gadget_raw.strip():
+                return
+            _gadget_has_nw = _gadget_has_tag(_gadget_raw, "nw")
+            _gadget_has_fast = _gadget_has_tag(_gadget_raw, "fast")
+            _gadget_text = _gadget_clean_text(_gadget_raw).strip()
+            _gadget_kind = "dialogue" if _gadget_speaker else "narration"
+            _gadget_mode = _gadget_normalize_mode(_gadget_mode)
+            _gadget_payload = _gadget_message(
+                "line", _gadget_speaker, _gadget_text, _gadget_kind, _gadget_mode
+            )
             _gadget_now = time.time()
-            _gadget_key = (_gadget_speaker, _gadget_text)
+            _gadget_key = (_gadget_speaker, _gadget_text, _gadget_kind)
             with _gadget_lock:
                 # Защита от двойного перехвата (алиасы display_say) и от
                 # мгновенных повторов одной и той же реплики.
                 if (
-                    _gadget_state["last_key"] == _gadget_key
+                    _gadget_state["held"] is None
+                    and _gadget_state["last_key"] == _gadget_key
                     and (_gadget_now - _gadget_state["last_at"]) < 0.05
                 ):
                     return
                 _gadget_state["last_key"] = _gadget_key
                 _gadget_state["last_at"] = _gadget_now
+                # Предыдущий {nw}-фрагмент: пара {fast} его заменяет (полная
+                # вторая реплика уже содержит нужный текст), иначе — отдаём.
+                if _gadget_state["held"] is not None:
+                    _gadget_held = _gadget_state["held"]
+                    _gadget_state["held"] = None
+                    if not _gadget_has_fast and _gadget_held["payload"]["text"]:
+                        _gadget_enqueue_locked(_gadget_held["payload"])
+                if _gadget_has_nw and not _gadget_has_fast:
+                    if _gadget_text:
+                        _gadget_state["held"] = {
+                            "payload": _gadget_payload,
+                            "at": _gadget_now,
+                        }
+                    _gadget_wake.set()
+                    return
+                if _gadget_text:
+                    _gadget_enqueue_locked(_gadget_payload)
+                _gadget_wake.set()
+        except Exception:
+            pass
+
+    def _gadget_capture_choice(_gadget_items, _gadget_mode=None):
+        """Одно событие kind="choice" со всеми подписями выбираемых пунктов."""
+        try:
+            _gadget_labels = []
+            for _gadget_item in _gadget_items or ():
+                try:
+                    _gadget_label = _gadget_item[0]
+                    _gadget_value = _gadget_item[1]
+                except Exception:
+                    continue
+                if _gadget_value is None or _gadget_label is None:
+                    continue
+                _gadget_label = _gadget_as_text(_gadget_label)
+                if not _gadget_label.strip():
+                    continue
+                _gadget_label = _gadget_substitute(_gadget_label)
+                _gadget_label = _gadget_cut_at_done(_gadget_label)
+                _gadget_label = _gadget_clean_text(
+                    _gadget_label, True
+                ).strip()
+                if _gadget_label:
+                    _gadget_labels.append(_gadget_label)
+            if not _gadget_labels:
+                return
             _gadget_enqueue(
-                _gadget_message("line", _gadget_speaker, _gadget_text)
+                _gadget_message(
+                    "line",
+                    "",
+                    "\n".join(_gadget_labels),
+                    "choice",
+                    _gadget_mode,
+                )
             )
         except Exception:
             pass
@@ -333,7 +555,9 @@ def _gadget_hook_setup():
                     _gadget_who, _gadget_what = _gadget_extract_who_what(
                         _gadget_args, _gadget_kwargs
                     )
-                    _gadget_capture_fn(_gadget_who, _gadget_what)
+                    _gadget_capture_fn(
+                        _gadget_who, _gadget_what, _gadget_kwargs.get("type")
+                    )
             except Exception:
                 pass
             return _gadget_original(*_gadget_args, **_gadget_kwargs)
@@ -352,7 +576,11 @@ def _gadget_hook_setup():
                     _gadget_who, _gadget_what = _gadget_extract_who_what(
                         _gadget_args, _gadget_kwargs
                     )
-                    _gadget_capture_fn(_gadget_who, _gadget_what)
+                    # Режим: self.mode (ADVCharacter/NVLCharacter) или type.
+                    _gadget_mode = getattr(_gadget_self, "mode", None)
+                    if not _gadget_mode:
+                        _gadget_mode = _gadget_kwargs.get("type")
+                    _gadget_capture_fn(_gadget_who, _gadget_what, _gadget_mode)
                 except Exception:
                     pass
                 return _gadget_original(
@@ -368,6 +596,34 @@ def _gadget_hook_setup():
         except Exception:
             pass
         return _gadget_do_display
+
+    def _gadget_wrap_display_menu(_gadget_original, _gadget_choice_fn):
+        """Ловит выборы; оригинал и его возвращаемое значение не меняются."""
+        def _gadget_display_menu(*_gadget_args, **_gadget_kwargs):
+            _gadget_menu_depth = getattr(_gadget_local, "menu_depth", 0)
+            _gadget_local.menu_depth = _gadget_menu_depth + 1
+            try:
+                if _gadget_menu_depth <= 0:
+                    try:
+                        if _gadget_args:
+                            _gadget_items = _gadget_args[0]
+                        else:
+                            _gadget_items = _gadget_kwargs.get("items")
+                        _gadget_type = _gadget_kwargs.get("type")
+                        if _gadget_type is None:
+                            _gadget_type = _gadget_kwargs.get("mode")
+                        _gadget_choice_fn(_gadget_items, _gadget_type)
+                    except Exception:
+                        pass
+                return _gadget_original(*_gadget_args, **_gadget_kwargs)
+            finally:
+                _gadget_local.menu_depth = max(0, _gadget_menu_depth)
+
+        try:
+            _gadget_display_menu._gadget_hook_wrapper = True
+        except Exception:
+            pass
+        return _gadget_display_menu
 
     # --- Где живёт Ren'Py: пакет renpy, renpy.exports (это же «renpy» в
     # --- .rpy-скриптах) и renpy.character (модуль с display_say).
@@ -500,6 +756,50 @@ def _gadget_hook_setup():
                 _gadget_module,
                 "display_say",
                 _gadget_wrap_display_say(_gadget_original, _gadget_capture_fn),
+            )
+        except Exception:
+            pass
+
+    # --- Меню/выборы. В Ren'Py 8.5 menu-оператор идёт через
+    # --- renpy.exports.menu → renpy.store.menu (= exports.display_menu);
+    # --- экранные меню — через renpy.display_menu/exports.display_menu.
+    # --- Обёртка не меняет ни аргументы, ни результат, а счётчик
+    # --- menu_depth в _gadget_local не даёт записать меню дважды.
+    _gadget_menuexports = None
+    if _gadget_exports is not None:
+        try:
+            _gadget_menuexports = getattr(_gadget_exports, "menuexports", None)
+        except Exception:
+            _gadget_menuexports = None
+    if _gadget_menuexports is None:
+        _gadget_menuexports = sys.modules.get("renpy.exports.menuexports")
+
+    _gadget_menu_targets = []
+    if _gadget_store is not None:
+        _gadget_menu_targets.append((_gadget_store, "menu"))
+    if _gadget_exports is not None:
+        _gadget_menu_targets.append((_gadget_exports, "display_menu"))
+    if _gadget_pkg is not None:
+        _gadget_menu_targets.append((_gadget_pkg, "display_menu"))
+    if _gadget_menuexports is not None:
+        _gadget_menu_targets.append((_gadget_menuexports, "display_menu"))
+
+    for _gadget_module, _gadget_attr in _gadget_menu_targets:
+        try:
+            _gadget_original = getattr(_gadget_module, _gadget_attr, None)
+        except Exception:
+            _gadget_original = None
+        if not callable(_gadget_original):
+            continue
+        if getattr(_gadget_original, "_gadget_hook_wrapper", False):
+            continue
+        try:
+            setattr(
+                _gadget_module,
+                _gadget_attr,
+                _gadget_wrap_display_menu(
+                    _gadget_original, _gadget_capture_choice
+                ),
             )
         except Exception:
             pass

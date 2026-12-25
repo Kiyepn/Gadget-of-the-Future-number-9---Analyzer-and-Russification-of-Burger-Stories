@@ -22,7 +22,15 @@ import re
 import time
 from dataclasses import dataclass
 
-from .base import SOURCE_RENPY, SOURCE_SCREEN, TextEvent
+from .base import (
+    KIND_CHOICE,
+    KIND_DIALOGUE,
+    KIND_NARRATION,
+    SOURCE_RENPY,
+    SOURCE_SCREEN,
+    TextEvent,
+    normalize_kind,
+)
 
 #: Причины, по которым событие не попало в перевод (для журнала и тестов).
 REASON_EMPTY = "empty"
@@ -284,6 +292,24 @@ def is_continuation(previous, current):
     )
 
 
+_SPECIAL_KEY_PREFIXES = (KIND_CHOICE + "|", KIND_NARRATION + "|")
+
+
+def _same_event_key(existing, key):
+    """Одинаковое ли это событие для дедупликации.
+
+    Для обычных реплик работает OCR-сходство (``same_utterance_key``). Выборы
+    и наррация сравниваются только точно: разные пункты меню не должны
+    схлопываться из-за похожего текста, а диалог и наррация с одинаковыми
+    словами — это разные события (kind входит в ключ).
+    """
+    if str(existing).startswith(_SPECIAL_KEY_PREFIXES) or str(key).startswith(
+        _SPECIAL_KEY_PREFIXES
+    ):
+        return existing == key
+    return same_utterance_key(existing, key)
+
+
 def same_utterance_key(first, second):
     """True, если два ключа — одна реплика с OCR-шумом, а не новый текст.
 
@@ -375,6 +401,8 @@ def clean_event(event, config=None):
     source = event.source or ""
     text = event.text or ""
     speaker = event.speaker or ""
+    kind = normalize_kind(event.kind)
+    is_choice = kind == KIND_CHOICE
 
     if config.strip_renpy_tags and source == SOURCE_RENPY:
         text = strip_renpy_markup(text)
@@ -393,12 +421,16 @@ def clean_event(event, config=None):
 
     if not text:
         return None, REASON_EMPTY
-    if source != SOURCE_RENPY:
+    if source != SOURCE_RENPY and not is_choice:
         filtered = strip_own_ui_lines(text)
         if not filtered:
             return None, REASON_OWN_UI
         text = filtered
-    if len(text) < config.min_chars:
+    # Выборы/меню — это тоже игровой UI: среди них бывают «Back», «Start»,
+    # «No» и короткие пункты, которые обычные фильтры реплик выбросили бы.
+    # Для kind="choice" пропускаем UI- и own-UI-фильтры, min_chars и служебные
+    # уведомления; язык/ссылки/код по-прежнему отсеиваются.
+    if not is_choice and len(text) < config.min_chars:
         return None, REASON_TOO_SHORT
     if len(text) > config.max_chars:
         return None, REASON_TOO_LONG
@@ -406,9 +438,11 @@ def clean_event(event, config=None):
         return None, REASON_NO_LETTERS
     if config.language_filter and is_mostly_cyrillic(text):
         return None, REASON_RUSSIAN
-    if is_system_notice(text) or (speaker and is_system_notice(speaker)):
+    if not is_choice and (
+        is_system_notice(text) or (speaker and is_system_notice(speaker))
+    ):
         return None, REASON_SERVICE
-    if config.ui_filter and is_ui_label(text):
+    if not is_choice and config.ui_filter and is_ui_label(text):
         return None, REASON_UI
     if config.foreign_filter and looks_like_foreign_data(text):
         return None, REASON_FOREIGN
@@ -468,6 +502,11 @@ class CleaningPipeline:
 
         source = cleaned.source or event.source or ""
         key = text_key(cleaned.speaker, cleaned.text)
+        kind = normalize_kind(cleaned.kind)
+        if kind != KIND_DIALOGUE:
+            # kind входит в ключ: выбор/наррация с тем же текстом, что и
+            # реплика, — другое событие, а не дубль.
+            key = f"{kind}|{key}"
         if not key:
             self._last_reason = REASON_EMPTY
             return REASON_EMPTY
@@ -481,7 +520,7 @@ class CleaningPipeline:
         duplicate = False
         if self._current_keys:
             matches_current = any(
-                same_utterance_key(existing, key)
+                _same_event_key(existing, key)
                 for existing in self._current_keys
             )
             if matches_current:
@@ -508,7 +547,7 @@ class CleaningPipeline:
         # Оставляем более полный вариант (длиннее), а таймер стабильности
         # сбрасываем только при существенном удлинении — это уже набор текста,
         # а не восстановление потерянного хвоста.
-        if self._pending_key is not None and same_utterance_key(
+        if self._pending_key is not None and _same_event_key(
             self._pending_key, key
         ):
             self._add_pending_variant(key)

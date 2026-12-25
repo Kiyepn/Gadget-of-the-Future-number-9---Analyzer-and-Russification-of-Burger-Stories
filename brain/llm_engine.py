@@ -253,7 +253,7 @@ def _format_speaker_card(name, card):
     return "\n".join(lines)
 
 
-def _build_translation_prompt(text, speaker=None, settings=None):
+def _build_translation_prompt(text, speaker=None, settings=None, kind="dialogue"):
     """Собирает системную и пользовательскую части промпта перевода.
 
     ``speaker`` — имя говорящего, если источник текста знает его точно
@@ -261,7 +261,8 @@ def _build_translation_prompt(text, speaker=None, settings=None):
     определяется по префиксу «Имя:» в самой строке.
 
     ``settings`` — настройки перевода: из них берётся модель для проверки
-    неизвестных слов (см. _get_web_context).
+    неизвестных слов (см. _get_web_context). ``kind="choice"`` добавляет
+    инструкцию переводить пункты меню построчно, сохраняя разбивку.
     """
     # Карточки читаем один раз на кадр: их используют и блок говорящего, и лор.
     characters = load_characters()
@@ -279,6 +280,14 @@ def _build_translation_prompt(text, speaker=None, settings=None):
     )
     speaker_block = _format_speaker_card(speaker, card)
 
+    kind = str(kind or "dialogue").strip().lower()
+    choice_note = ""
+    if kind == "choice":
+        choice_note = (
+            "CHOICE MENU: The text below is a list of selectable game-menu "
+            "options, one per line. Translate every option naturally and keep "
+            "the same line breaks; do not merge or reorder options.\n\n"
+        )
     system = f"{config.SYSTEM_PROMPT}\n\n{ANTI_HALLUCINATION_RULES}"
     user = (
         f"{speaker_block}\n\n"
@@ -286,6 +295,7 @@ def _build_translation_prompt(text, speaker=None, settings=None):
         f"{web_context}\n\n"
         f"{lore}\n\n"
         f"{context}\n\n"
+        f"{choice_note}"
         f'Text to process:\n"{text}"'
     )
     return system, user
@@ -400,7 +410,10 @@ def _wait_for_idle(poll=0.05, max_wait=None):
         time.sleep(min(max(poll, 0.01), max(idle_seconds - waited, 0.01)))
 
 
-def translate(text, provider=None, settings=None, system_prompt=None, speaker=None):
+def translate(
+    text, provider=None, settings=None, system_prompt=None, speaker=None,
+    kind="dialogue",
+):
     """Единая точка входа перевода — для Ollama, DeepSeek и любого нового провайдера.
 
     ``provider`` — готовый OpenAICompatibleProvider. main.py создаёт его один раз
@@ -410,7 +423,11 @@ def translate(text, provider=None, settings=None, system_prompt=None, speaker=No
 
     Если ``provider`` не передан, он строится по настройкам. Это сохраняет
     прежний вызов ``translate(text)`` и удобно для тестов.
+
+    ``kind="choice"`` — пункты меню: они переводятся и показываются, но не
+    пишутся в память диалога (и main не запускает по ним лор).
     """
+    kind = str(kind or "dialogue").strip().lower()
     enqueued_at = time.perf_counter()
     # Кадр пришёл: фоновый лор не должен занимать модель, пока идёт перевод.
     _begin_translation()
@@ -433,7 +450,7 @@ def translate(text, provider=None, settings=None, system_prompt=None, speaker=No
 
     try:
         system, user = _build_translation_prompt(
-            text, speaker=speaker, settings=settings
+            text, speaker=speaker, settings=settings, kind=kind
         )
         if system_prompt:
             system = system_prompt
@@ -468,7 +485,8 @@ def translate(text, provider=None, settings=None, system_prompt=None, speaker=No
         if not result or result.lower() == "none":
             return "[Модель не смогла перевести]"
 
-        save_memory(text, result)
+        if kind != "choice":
+            save_memory(text, result)
         return result
     finally:
         # Кадр завершён: слот перевода свободен, простой считается с этого

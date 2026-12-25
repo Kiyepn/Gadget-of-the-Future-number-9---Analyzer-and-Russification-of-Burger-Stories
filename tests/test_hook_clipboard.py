@@ -18,6 +18,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from brain.hooks import clipboard as clipboard_module  # noqa: E402
 from brain.hooks.base import SOURCE_CLIPBOARD, TextEvent, TextSource  # noqa: E402
 from brain.hooks.clipboard import (  # noqa: E402
+    CAPTURE_HELPER_PROCESSES,
     ClipboardReader,
     ClipboardSource,
     Win32ClipboardReader,
@@ -1027,6 +1028,203 @@ class Win32ClipboardReaderTests(unittest.TestCase):
         reader = Win32ClipboardReader()
         self.assertIsInstance(reader.owner_process(), str)
         self.assertIsInstance(reader.foreground_process(), str)
+
+
+# ============ доверие к процессам-хукерам (Textractor/LunaTranslator) ============
+
+class CaptureHelperTrustTests(ClipboardTestCase):
+    """Textractor/LunaTranslator кладут в буфер текст игры — им доверяем."""
+
+    def test_helper_processes_constant(self):
+        for name in (
+            "Textractor.exe",
+            "TextractorCLI.exe",
+            "LunaTranslator.exe",
+            "LunaTranslator_admin.exe",
+            "LunaTranslator_debug.exe",
+        ):
+            self.assertIn(name, CAPTURE_HELPER_PROCESSES)
+        self.assertEqual(
+            {process_key(name) for name in CAPTURE_HELPER_PROCESSES},
+            {
+                "textractor",
+                "textractorcli",
+                "lunatranslator",
+                "lunatranslator_admin",
+                "lunatranslator_debug",
+            },
+        )
+
+    def test_target_game_accepts_helper_owner(self):
+        reader = FakeReader(
+            sequence=1, text=None, owner="LunaTranslator.exe", foreground="chrome.exe"
+        )
+        source, _, clock, _ = self.make_source(reader, target_process="Game.exe")
+        source.start()
+        clock.advance(100.0)  # вне окна доверия
+
+        reader.copy(
+            "Реплика из игры.", owner="LunaTranslator.exe", foreground="chrome.exe"
+        )
+        self.assertEqual(
+            [event.text for event in source.poll()], ["Реплика из игры."]
+        )
+
+    def test_target_game_accepts_helper_foreground(self):
+        reader = FakeReader(
+            sequence=1, text=None, owner="explorer.exe", foreground="explorer.exe"
+        )
+        source, _, clock, _ = self.make_source(reader, target_process="Game.exe")
+        source.start()
+        clock.advance(100.0)
+
+        reader.copy(
+            "Foreground helper.", owner="explorer.exe", foreground="LunaTranslator.exe"
+        )
+        self.assertEqual(
+            [event.text for event in source.poll()], ["Foreground helper."]
+        )
+
+    def test_target_game_accepts_textractor_variants(self):
+        for helper in (
+            "Textractor.exe",
+            "TextractorCLI.exe",
+            "LunaTranslator_admin.exe",
+            "LunaTranslator_debug.exe",
+        ):
+            with self.subTest(helper=helper):
+                reader = FakeReader(sequence=1, text=None)
+                source, _, clock, _ = self.make_source(
+                    reader, target_process="Game.exe"
+                )
+                source.start()
+                clock.advance(100.0)
+                reader.copy(
+                    "Helper line.", owner=helper, foreground="notepad.exe"
+                )
+                self.assertEqual(
+                    [event.text for event in source.poll()], ["Helper line."]
+                )
+
+    def test_target_game_still_rejects_foreign_processes(self):
+        reader = FakeReader(
+            sequence=1, text=None, owner="chrome.exe", foreground="chrome.exe"
+        )
+        source, _, clock, logger = self.make_source(reader, target_process="Game.exe")
+        source.start()
+        clock.advance(100.0)
+
+        reader.copy("Not a game line.", owner="chrome.exe", foreground="chrome.exe")
+        self.assertEqual(source.poll(), [])
+        rejects = [
+            text for text in logger.messages("INFO") if "посторонний процесс" in text
+        ]
+        self.assertEqual(len(rejects), 1)
+
+    def test_target_game_own_process_still_rejected(self):
+        reader = FakeReader(sequence=1, text=None)
+        source, _, clock, logger = self.make_source(
+            reader,
+            target_process="Game.exe",
+            own_processes=["GadgetOfTheFuture.exe"],
+        )
+        source.start()
+        clock.advance(100.0)
+
+        # Свой процесс не принимается, даже если рядом helper.
+        reader.copy(
+            "Own line.", owner="GadgetOfTheFuture.exe", foreground="LunaTranslator.exe"
+        )
+        self.assertEqual(source.poll(), [])
+        reader.copy(
+            "Own line 2.", owner="LunaTranslator.exe", foreground="GadgetOfTheFuture.exe"
+        )
+        self.assertEqual(source.poll(), [])
+        owns = [text for text in logger.messages("INFO") if "наш" in text]
+        self.assertEqual(len(owns), 1)  # rate-limit журнала
+
+    def test_target_helper_accepts_unknown_owner_even_with_game_foreground(self):
+        reader = FakeReader(
+            sequence=1, text=None, owner="", foreground="Game.exe"
+        )
+        source, _, clock, _ = self.make_source(
+            reader, target_process="LunaTranslator.exe"
+        )
+        source.start()
+        clock.advance(100.0)
+
+        reader.copy("Luna clipboard line.", owner="", foreground="Game.exe")
+        self.assertEqual(
+            [event.text for event in source.poll()], ["Luna clipboard line."]
+        )
+
+    def test_target_helper_accepts_helper_owner(self):
+        reader = FakeReader(sequence=1, text=None)
+        source, _, clock, _ = self.make_source(
+            reader, target_process="LunaTranslator.exe"
+        )
+        source.start()
+        clock.advance(100.0)
+
+        reader.copy(
+            "Luna line.", owner="lunatranslator.exe", foreground="Game.exe"
+        )
+        self.assertEqual([event.text for event in source.poll()], ["Luna line."])
+        reader.copy(
+            "Textractor line.", owner="Textractor.exe", foreground="Game.exe"
+        )
+        self.assertEqual(
+            [event.text for event in source.poll()], ["Textractor line."]
+        )
+
+    def test_target_helper_rejects_foreign_owner(self):
+        reader = FakeReader(
+            sequence=1, text=None, owner="Chrome.exe", foreground="Game.exe"
+        )
+        source, _, clock, logger = self.make_source(
+            reader, target_process="LunaTranslator.exe"
+        )
+        source.start()
+        clock.advance(100.0)
+
+        reader.copy("Copied in Chrome.", owner="Chrome.exe", foreground="Game.exe")
+        self.assertEqual(source.poll(), [])
+        self.assertTrue(
+            any("посторонний процесс" in text for text in logger.messages("INFO"))
+        )
+
+    def test_target_helper_rejects_own_process(self):
+        reader = FakeReader(
+            sequence=1,
+            text=None,
+            owner="GadgetOfTheFuture.exe",
+            foreground="Game.exe",
+        )
+        source, _, clock, logger = self.make_source(
+            reader,
+            target_process="LunaTranslator.exe",
+            own_processes=["GadgetOfTheFuture.exe"],
+        )
+        source.start()
+        clock.advance(100.0)
+
+        reader.copy("Own line.", owner="GadgetOfTheFuture.exe", foreground="Game.exe")
+        self.assertEqual(source.poll(), [])
+        self.assertTrue(any("наш" in text for text in logger.messages("INFO")))
+
+    def test_without_target_helpers_do_not_change_own_guard(self):
+        reader = FakeReader(sequence=1, text=None)
+        source, _, _, _ = self.make_source(
+            reader, own_processes=["GadgetOfTheFuture.exe"]
+        )
+        source.start()
+
+        reader.copy("Helper copy.", owner="LunaTranslator.exe", foreground="notepad.exe")
+        self.assertEqual([event.text for event in source.poll()], ["Helper copy."])
+        reader.copy(
+            "Own copy.", owner="GadgetOfTheFuture.exe", foreground="LunaTranslator.exe"
+        )
+        self.assertEqual(source.poll(), [])
 
 
 if __name__ == "__main__":

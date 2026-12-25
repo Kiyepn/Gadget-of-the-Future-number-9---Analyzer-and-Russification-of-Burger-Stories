@@ -30,6 +30,12 @@ from brain.hooks.runtime import (
     describe_sources,
     is_hook_mode,
 )
+from brain.hooks.base import (
+    KIND_CHOICE,
+    KIND_DIALOGUE,
+    KIND_NARRATION,
+    normalize_kind,
+)
 from brain.ocr_providers import (
     DEFAULT_PROVIDER,
     PROVIDER_EASYOCR,
@@ -463,15 +469,26 @@ def _sync_overlay_settings():
 
 # ============ цикл захвата ============
 
-def _translate_text(translate, text, speaker=None):
-    """Вызывает translate; имя говорящего передаём, только если оно известно."""
+def _translate_text(translate, text, speaker=None, kind=KIND_DIALOGUE):
+    """Вызывает translate; имя говорящего и kind передаём, только если нужны.
+
+    Для обычной реплики (speaker пуст, kind="dialogue") сохраняем прежнюю
+    форму вызова translate(text): на неё опираются тесты и простые обёртки.
+    """
     speaker = str(speaker or "").strip()
+    kind = normalize_kind(kind)
+    extra = {}
+    if kind != KIND_DIALOGUE:
+        extra["kind"] = kind
     if speaker:
-        return translate(text, speaker=speaker)
-    return translate(text)
+        return translate(text, speaker=speaker, **extra)
+    return translate(text, **extra)
 
 
-def _translate_and_show(source_text, translate, speaker=None):
+def _translate_and_show(
+    source_text, translate, speaker=None, kind=KIND_DIALOGUE,
+    engine="", meta=None,
+):
     """Переводит текст, обновляет оверлей и последний перевод (для F6).
 
     Карточка «Нейросеть думает...» показывается до запроса, как и раньше для
@@ -479,13 +496,24 @@ def _translate_and_show(source_text, translate, speaker=None):
     буфер) писали его одинаково.
     """
     global _LAST_TRANSLATION
+    kind = normalize_kind(kind)
+    engine = str(engine or "").strip().lower()
+    meta = dict(meta or {})
     if _overlay is not None:
         _overlay.show_status("Нейросеть думает...", "info", duration=0)
-    translated = _translate_text(translate, source_text, speaker=speaker)
+    translated = _translate_text(
+        translate, source_text, speaker=speaker, kind=kind
+    )
     log.info("Перевод: %s", translated)
     _LAST_TRANSLATION = (source_text, translated)
     if _overlay is not None:
-        _overlay.show_translation(source_text, translated)
+        if kind == KIND_DIALOGUE and not engine and not meta:
+            _overlay.show_translation(source_text, translated)
+        else:
+            _overlay.show_translation(
+                source_text, translated,
+                kind=kind, engine=engine, meta=meta,
+            )
     return translated
 
 
@@ -509,12 +537,24 @@ def _process_hook_event(event, translate, analyze_character):
     source_text = event.display_text()
     if not source_text:
         return False
-    log.info("[Hook:%s] Текст: %s", event.source or "?", source_text)
-    _translate_and_show(source_text, translate, speaker=event.speaker or None)
-    try:
-        analyze_character(source_text)
-    except Exception:
-        log.exception("Ошибка фонового анализа персонажа")
+    kind = normalize_kind(getattr(event, "kind", KIND_DIALOGUE))
+    engine = str(getattr(event, "engine", "") or "").strip().lower()
+    if kind == KIND_CHOICE:
+        log.info("[Hook:%s] Выбор: %s", event.source or "?", source_text)
+    else:
+        log.info("[Hook:%s] Текст: %s", event.source or "?", source_text)
+    _translate_and_show(
+        source_text, translate, speaker=event.speaker or None,
+        kind=kind, engine=engine, meta=getattr(event, "meta", None),
+    )
+    # Выборы/меню и наррация не запускают фоновый лор: карточка персонажа
+    # строится только по репликам с говорящим. Память для choice не пишется
+    # внутри llm_engine.translate; для narration — пишется.
+    if kind == KIND_DIALOGUE:
+        try:
+            analyze_character(source_text)
+        except Exception:
+            log.exception("Ошибка фонового анализа персонажа")
     return True
 
 
@@ -868,7 +908,7 @@ def _translator_with_provider(translate, settings):
     """
     state = {"settings": dict(settings or {}), "provider": _create_llm_provider(settings)}
 
-    def _translate(text, speaker=None):
+    def _translate(text, speaker=None, kind=KIND_DIALOGUE):
         try:
             fresh = load_settings()
         except Exception:
@@ -891,15 +931,19 @@ def _translator_with_provider(translate, settings):
 
         provider = state["provider"]
         speaker = str(speaker or "").strip()
+        kind = normalize_kind(kind)
+        extra = {}
+        if kind != KIND_DIALOGUE:
+            extra["kind"] = kind
         if provider is None:
             # translate() построит провайдера сама и вернёт понятное сообщение
             # об ошибке вместо падения цикла захвата.
             if speaker:
-                return translate(text, speaker=speaker)
-            return translate(text)
+                return translate(text, speaker=speaker, **extra)
+            return translate(text, **extra)
         if speaker:
-            return translate(text, provider=provider, speaker=speaker)
-        return translate(text, provider=provider)
+            return translate(text, provider=provider, speaker=speaker, **extra)
+        return translate(text, provider=provider, **extra)
 
     def _close():
         """Закрывает текущий провайдер (requests.Session) при остановке."""

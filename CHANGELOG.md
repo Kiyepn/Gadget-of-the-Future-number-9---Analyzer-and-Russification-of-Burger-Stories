@@ -1,5 +1,99 @@
 # Changelog
 
+## v1.8.0 — TextractorCLI, выборы и типы событий
+
+Промежуточный релиз после код-ревью v1.7.0. Главное: нативные Win32-игры
+(Steins;Gate и др.) теперь можно переводить точным текстом через
+TextractorCLI или буфер LunaTranslator; Ren'Py-хук понимает выборы,
+интерполяцию и диалоговые теги; авто-OCR не вызывает WinOCR на статичном
+кадре.
+
+### Добавлено
+- **`kind`, `engine`, `meta` у `TextEvent`** (`brain/hooks/base.py`):
+  `kind="dialogue" | "choice" | "narration"`, `engine` (`renpy`, `textractor`,
+  …), необязательные метаданные (например, `{"mode": "nvl"}`).
+  `with_text()` сохраняет все поля. `normalize_kind()` — безопасная
+  нормализация.
+- **Выборы и меню в Ren'Py-хуке.** Мод перехватывает `display_menu` (экранные и
+  legacy-меню): выбираемые пункты одного меню приходят одним событием
+  `kind="choice"` (по строке на пункт), переводятся одним запросом и **не
+  попадают в память диалога/лор**. Карточка с выбором не скрывается по
+  таймеру. `narration` (who пуст) в память пишется, но лор не запускает.
+- **Интерполяция и диалоговые теги Ren'Py.** Перед отправкой `[переменные]`
+  подставляются (`renpy.exports.substitute(..., translate=False)` с fallback);
+  `{w}`/`{p}`/`{w=…}`/`{p=…}` убираются, реплика идёт целиком; `{nw}` +
+  `{fast}` придерживаются до 0.8 с, промежуточный фрагмент отбрасывается при
+  приходе полной второй реплики; одиночный `{nw}` отправляется по таймауту;
+  текст после `{done}` игнорируется. Мод передаёт `engine="renpy"` и
+  `meta={"mode": "adv"|"nvl"}`.
+- **Общий локальный сервер** `brain/hooks/local_server.py`
+  (`LocalJsonHookServer`): loopback 127.0.0.1, токен `hmac.compare_digest`,
+  hello/ack, очередь, лимиты, таймауты. `renpy_server.py` стал совместимым
+  наследником. Сервер принимает `kind`/`engine`/`meta` (неизвестный kind →
+  `dialogue`; meta ограничивается простыми значениями), старый протокол без
+  новых полей работает.
+- **TextractorCLI как `TextSource`** (`brain/hooks/textractor.py`):
+  `TextractorSource` запускает `TextractorCLI.exe` (UTF-16-LE stdin/stdout),
+  пишет `attach -P<pid>`, разбирает строки
+  `[handle:pid:addr:ctx:ctx2:name:hookcode:dll:function] text`, отдаёт
+  `TextEvent` с `source="textractor"`, `engine="textractor"`,
+  `kind="dialogue"` и `meta={"hook","name","dll","function","pid"}`.
+  Есть маска H-кода (`fnmatchcase`), автоопределение PID по имени exe через
+  `tasklist` (или явный PID), ограниченная очередь, безопасные start/stop/reset.
+  Настройки: `hook_textractor_enabled`, `hook_textractor_path`,
+  `hook_textractor_process`, `hook_textractor_pid`, `hook_textractor_hook`.
+  CLI в архив не входит; DLL в игру не внедряются.
+- **Доверие clipboard к процессам-хукерам.** `CAPTURE_HELPER_PROCESSES`:
+  `Textractor.exe`, `TextractorCLI.exe`, `LunaTranslator.exe`,
+  `LunaTranslator_admin.exe`, `LunaTranslator_debug.exe`. Если задана цель-
+  игра, текст от LunaTranslator/Textractor принимается даже без фокуса на игре;
+  если цель — сам LunaTranslator/Textractor, принимается текст от helper'а
+  (или с пустым владельцем) при любом активном окне. Свои процессы по-прежнему
+  отклоняются.
+- **Пропуск OCR на неизменном кадре** (`brain/hooks/screen.py`):
+  `frame_signature()` (уменьшенная 32×32 grayscale-копия) и `frame_changed()`
+  (средняя попиксельная разница > 1.5). Если кадр не изменился, WinOCR не
+  вызывается; смена области, `reset()`/пауза и ошибка OCR очищают отпечаток.
+  На не-PIL grabber (тесты) поведение прежнее.
+- **Тесты:** 916 → **1047** (+131): `test_hook_kinds.py` (19),
+  `test_local_server.py` (23), `test_hook_textractor.py` (50),
+  расширения `test_hook_renpy.py`, `test_hook_clipboard.py`,
+  `test_hook_runtime.py`, `test_hook_screen.py`.
+
+### Изменено
+- `brain/hooks/renpy_server.py` — тонкий наследник `LocalJsonHookServer`;
+  `brain/hooks/__init__.py` экспортирует `KIND_*`, `ENGINE_*`,
+  `SOURCE_TEXTTRACTOR`.
+- `brain/hooks/cleaning.py` — `choice` обходит UI/min_chars/own-UI фильтры,
+  но сохраняет проверки языка/ссылок; `kind` входит в ключ дедупликации;
+  похожие выборы/наррация не склеиваются как OCR-варианты.
+- `brain/llm_engine.py` — `translate(..., kind="dialogue")`; для `choice`
+  память не пишется, в промпт добавляется инструкция «по строке на пункт»;
+  `narration` пишется в память.
+- `main.py` — маршрутизация `kind`: выборы не запускают лор и память;
+  наррация не запускает лор; `engine`/`meta`/`kind` передаются в оверлей;
+  обычная реплика сохраняет прежнюю форму вызова `translate`.
+- `brain/overlay.py` — `show_translation(..., kind, engine, meta)`; выборы
+  держатся на экране до следующей реплики; старые вызовы совместимы.
+- `brain/hooks/runtime.py` — сборка `TextractorSource` по настройкам,
+  `resolve_textractor_exe()` (явный путь/папка, рядом с лаунчером, `data/`,
+  `PATH`), информативные ошибки при отсутствии CLI/процесса.
+- `brain/settings.py` — новые ключи `hook_textractor_*` с валидацией.
+- `gui_launcher.py` — подсказка про LunaTranslator/TextractorCLI в карточке
+  захвата; подсказка буфера упоминает helper-процессы.
+- `brain/version.py`, `build.ps1`, `packaging/README-USER.txt` — версия **1.8.0**.
+- Документация: README, этот CHANGELOG, `docs/release-notes-1.8.0.md`,
+  `docs/testing-v1.8.0.md`.
+
+### Не входит в эту итерацию
+- Плагин RPG Maker MV/MZ и TyranoScript, HTTP-endpoint для
+  XUnity.AutoTranslator/Unity, Frida-хук — база для них готова
+  (`kind/engine/meta`, `local_server.py`), адаптеры следующие.
+- Опциональная предобработка OCR (grayscale/контраст/инверсия) — отложена;
+  проверка изменения кадра уже снижает число вызовов WinOCR.
+- Живой прогон TextractorCLI и Steins;Gate с реальным CLI/хуком не делался
+  (CLI отсутствует в окружении); протокол проверен тестами и fake-CLI.
+
 ## v1.7.0 — hook-режим: текст подхватывается сам
 
 Главный релиз ветки 1.7. В лаунчере появился выбор режима захвата: **«Хуки

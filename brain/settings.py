@@ -49,6 +49,13 @@ DEFAULT_SETTINGS = {
     "hook_renpy_enabled": True,               # слушать Ren'Py-хук, если он установлен
     "hook_clipboard_enabled": False,          # явное включение захвата из буфера обмена
     "hook_clipboard_process": "",             # exe игры для защиты буфера от чужих данных
+    # TextractorCLI (v1.8.0): нативные Win32-движки (Steins;Gate, Kirikiri, ...).
+    # Продвинутый источник: путь к CLI, процесс игры (или PID) и H-код-фильтр.
+    "hook_textractor_enabled": False,
+    "hook_textractor_path": "",               # TextractorCLI.exe; пусто — поиск рядом/exe
+    "hook_textractor_process": "",            # exe игры для автоопределения PID (Game.exe)
+    "hook_textractor_pid": 0,                 # явный PID; 0 — искать по process
+    "hook_textractor_hook": "",               # H-код или маска (HW-4*14); пусто — любой
     "hook_screen_enabled": False,             # авто-OCR выбранной области экрана
     "hook_screen_region": None,               # [x, y, w, h] в физических пикселях
     "hook_screen_interval": 0.7,              # как часто снимать область, секунды
@@ -142,6 +149,7 @@ def _sanitize(settings):
     data["capture_mode"] = mode
     for key in (
         "hook_renpy_enabled", "hook_clipboard_enabled", "hook_screen_enabled",
+        "hook_textractor_enabled",
     ):
         data[key] = bool(data.get(key, DEFAULT_SETTINGS[key]))
     process = data.get("hook_clipboard_process")
@@ -151,6 +159,21 @@ def _sanitize(settings):
     if len(process) > 120:
         process = process[:120]
     data["hook_clipboard_process"] = process
+    for key, limit in (
+        ("hook_textractor_path", 500),
+        ("hook_textractor_process", 120),
+        ("hook_textractor_hook", 120),
+    ):
+        value = data.get(key)
+        if not isinstance(value, str):
+            value = ""
+        value = value.strip().strip('"').strip("'")
+        data[key] = value[:limit]
+    try:
+        pid = int(data.get("hook_textractor_pid", 0) or 0)
+    except (TypeError, ValueError):
+        pid = 0
+    data["hook_textractor_pid"] = max(0, min(0xFFFFFFFF, pid))
     data["hook_screen_region"] = _sanitize_region(data.get("hook_screen_region"))
     data["hook_screen_interval"] = round(
         _clamp(data.get("hook_screen_interval"), 0.2, 5.0, DEFAULT_SETTINGS["hook_screen_interval"]), 2

@@ -254,6 +254,45 @@ class RenderHookScriptTests(unittest.TestCase):
         self.assertIn("renpy.exports", body)
         self.assertIn("threading.local()", body)
 
+    def test_template_has_menu_hook_and_new_protocol(self):
+        body = _hook_body()
+        # Выборы: обёртка display_menu/store.menu, одно событие kind="choice".
+        for marker in (
+            "_gadget_wrap_display_menu",
+            "_gadget_capture_choice",
+            "_gadget_display_menu",
+            "display_menu",
+            "menu_depth",
+        ):
+            self.assertIn(marker, body)
+        self.assertIn('"choice"', body)
+        # Новый протокол: engine/kind/meta и режим adv/nvl.
+        for marker in (
+            '"engine": "renpy"',
+            '"kind"',
+            '"meta"',
+            "_gadget_normalize_mode",
+            '"nvl"',
+            '"adv"',
+        ):
+            self.assertIn(marker, body)
+        # Интерполяция [переменных] с безопасным fallback.
+        self.assertIn("_gadget_substitute", body)
+        self.assertIn("translate=False", body)
+        self.assertIn('"substitute"', body)
+        # {w}/{p}/{nw}/{fast}/{done}: одна реплика целиком, {nw} придерживается.
+        for marker in (
+            "_gadget_hold_seconds",
+            "_gadget_has_tag",
+            "_gadget_clean_text",
+            "_gadget_cut_at_done",
+            '"nw"',
+            '"fast"',
+            '"done"',
+        ):
+            self.assertIn(marker, body)
+        self.assertIn("0.8", body)
+
     def test_unicode_token_is_escaped(self):
         script = render_hook_script("токен", 47823)
         self.assertNotIn("токен", script)
@@ -1020,13 +1059,17 @@ class StateTests(TempHookCase):
 class _FakeRenpy:
     """Фейковые модули renpy/renpy.character/renpy.exports для exec шаблона."""
 
-    def __init__(self, shared=None, raising=False):
+    def __init__(self, shared=None, raising=False, substitute_error=False):
         self.calls = []
+        self.menu_calls = []
+        self.menu_result = "menu-result"
         self.raising = raising
+        self.substitute_error = substitute_error
         self.package = types.ModuleType("renpy")
         self.exports = types.ModuleType("renpy.exports")
         self.character = types.ModuleType("renpy.character")
         self.store = types.ModuleType("store")
+        self.store.player_name = "Alice"
         if shared is not None:
             self.package.display_say = shared
             self.exports.display_say = shared
@@ -1038,7 +1081,49 @@ class _FakeRenpy:
         self.package.exports = self.exports
         self.package.character = self.character
         self.package.store = self.store
+        self.exports.substitute = self._make_substitute()
+        self.menuexports = types.ModuleType("renpy.exports.menuexports")
+        self.exports.menuexports = self.menuexports
+        self._build_menu()
         self._build_characters()
+
+    def _make_substitute(self):
+        store = self.store
+        substitute_error = self.substitute_error
+
+        def substitute(text, translate=True, **kwargs):
+            if substitute_error:
+                raise RuntimeError("substitute сломан")
+
+            def replace(match):
+                name = match.group(1)
+                if hasattr(store, name):
+                    return str(getattr(store, name))
+                raise NameError(name)
+
+            return re.sub(r"\[([A-Za-z_][A-Za-z0-9_]*)\]", replace, text)
+
+        return substitute
+
+    def _build_menu(self):
+        """display_menu как в Ren'Py: store.menu = exports/renpy.display_menu."""
+        calls = self.menu_calls
+        result = lambda: self.menu_result  # noqa: E731
+
+        def original(items, **kwargs):
+            calls.append({"items": items, "kwargs": dict(kwargs)})
+            return result()
+
+        self.exports.display_menu = original
+        self.package.display_menu = original
+        self.store.menu = original
+        self.menuexports.display_menu = original
+
+        def menu_operator(items, **kwargs):
+            # menu-оператор → exports.menu → store.menu (как в Ren'Py 8.5).
+            return self.store.menu(items, **kwargs)
+
+        self.exports.menu = menu_operator
 
     def _build_characters(self):
         """Классы как в Ren'Py: ADV do_display → display_say, NVL → exports."""
@@ -1046,6 +1131,8 @@ class _FakeRenpy:
         exports = self.exports
 
         class ADVCharacter(object):
+            mode = "adv"
+
             def __init__(self, name=None):
                 self.name = name
                 self.do_show = lambda *args, **kwargs: None
@@ -1057,6 +1144,8 @@ class _FakeRenpy:
                 )
 
         class NVLCharacter(ADVCharacter):
+            mode = "nvl"
+
             def do_display(self, who, what, multiple=None, retain=None, **display_args):
                 # Как в 00nvl_mode.rpy: renpy.display_say = exports.display_say.
                 return exports.display_say(
@@ -1125,8 +1214,12 @@ class HookTemplateRuntimeTests(TempHookCase):
             else:
                 sys.modules[key] = value
 
-    def _install_fake(self, shared=None, raising=False):
-        fake = _FakeRenpy(shared=shared, raising=raising)
+    def _install_fake(self, shared=None, raising=False, substitute_error=False):
+        fake = _FakeRenpy(
+            shared=shared,
+            raising=raising,
+            substitute_error=substitute_error,
+        )
         sys.modules.update(fake.modules())
         body = _extract_python(render_hook_script(self.TOKEN, self.server.port))
         namespace = {"__name__": "gadget_store"}
@@ -1198,12 +1291,16 @@ class HookTemplateRuntimeTests(TempHookCase):
         event = events[0]
         self.assertEqual(event.source, SOURCE_RENPY)
         self.assertEqual(event.speaker, "Bree")
-        self.assertEqual(event.text, "Hello {w}world")
+        # {w} — управляющий тег паузы: мод шлёт реплику целиком, без него.
+        self.assertEqual(event.text, "Hello world")
         self.assertIsInstance(event.raw, str)
         payload = self._parse_raw(event)
         self.assertEqual(payload["speaker"], "Bree")
-        self.assertEqual(payload["text"], "Hello {w}world")
-        self.assertEqual(event.display_text(), "Bree: Hello {w}world")
+        self.assertEqual(payload["text"], "Hello world")
+        self.assertEqual(payload["engine"], "renpy")
+        self.assertEqual(payload["kind"], "dialogue")
+        self.assertEqual(payload["meta"], {"mode": "adv"})
+        self.assertEqual(event.display_text(), "Bree: Hello world")
 
     def test_nvl_path_via_exports_is_captured_once(self):
         self._wait_hello()
@@ -1430,6 +1527,208 @@ class HookTemplateRuntimeTests(TempHookCase):
         events = self._collect(1)
         self.assertEqual(len(events), 1)
         self.assertEqual(events[0].text, "Boom")
+
+    # --- engine/kind/meta, интерполяция, {w}/{p}/{nw}/{fast}/{done} --------
+
+    def test_line_event_has_engine_kind_and_meta(self):
+        self._wait_hello()
+        self.fake.character.display_say("Bree", "Plain line", lambda: None)
+        events = self._collect(1)
+        self.assertEqual(len(events), 1)
+        event = events[0]
+        self.assertEqual(event.engine, "renpy")
+        self.assertEqual(event.kind, "dialogue")
+        self.assertEqual(event.meta, {"mode": "adv"})
+        payload = self._parse_raw(event)
+        self.assertEqual(payload["engine"], "renpy")
+        self.assertEqual(payload["kind"], "dialogue")
+        self.assertEqual(payload["meta"], {"mode": "adv"})
+        # Сервер принял ровно одно событие (kind/engine/meta дошли).
+        self.assertEqual(self.server.poll(timeout=0.2), [])
+
+    def test_narration_kind_when_who_is_empty(self):
+        self._wait_hello()
+        self.fake.character.display_say(None, "No speaker here", lambda: None)
+        events = self._collect(1)
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0].speaker, "")
+        self.assertEqual(events[0].kind, "narration")
+        self.assertEqual(events[0].meta, {"mode": "adv"})
+        self._parse_raw(events[0])
+
+    def test_nvl_mode_is_taken_from_character_mode_and_type(self):
+        self._wait_hello()
+        nvl = self.fake.store.NVLCharacter("Narrator")
+        nvl.do_display("Narrator", "NVL through do_display", multiple=None)
+        events = self._collect(1)
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0].kind, "dialogue")
+        self.assertEqual(events[0].meta, {"mode": "nvl"})
+
+        self.fake.character.display_say(
+            "Bree", "Explicit nvl type", lambda: None, type="nvl"
+        )
+        events = self._collect(1)
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0].meta, {"mode": "nvl"})
+        self.assertEqual(events[0].kind, "dialogue")
+
+        self.fake.character.display_say(
+            None, "Narration nvl", lambda: None, type="nvl"
+        )
+        events = self._collect(1)
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0].kind, "narration")
+        self.assertEqual(events[0].meta, {"mode": "nvl"})
+
+    def test_variables_are_interpolated_before_sending(self):
+        self._wait_hello()
+        self.fake.character.display_say(
+            "Bree", "Hi, [player_name]! Welcome.", lambda: None
+        )
+        events = self._collect(1)
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0].text, "Hi, Alice! Welcome.")
+        self._parse_raw(events[0])
+        # Оригинал Ren'Py получил исходный, ещё не подставленный текст.
+        self.assertEqual(
+            self.fake.calls[-1]["what"], "Hi, [player_name]! Welcome."
+        )
+
+    def test_interpolation_failure_falls_back_to_source_text(self):
+        self._wait_hello()
+        fake = self._install_fake(substitute_error=True)
+        fake.character.display_say("Bree", "Hi, [player_name]!", lambda: None)
+        events = self._collect(1)
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0].text, "Hi, [player_name]!")
+
+    def test_pause_tags_are_removed_and_line_sent_whole(self):
+        self._wait_hello()
+        self.fake.character.display_say(
+            "Bree", "One {w}two {p=0.5}three {w=1.0}four{p}five", lambda: None
+        )
+        events = self._collect(1)
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0].text, "One two three fourfive")
+        # Одна реплика целиком, а не несколько обрывков.
+        self.assertEqual(self.server.poll(timeout=0.25), [])
+
+    def test_nw_fragment_is_replaced_by_paired_fast_line(self):
+        self._wait_hello()
+        self.fake.character.display_say("Ann", "Part one{nw}", lambda: None)
+        self.fake.character.display_say(
+            "Ann", "Part one and two{fast}", lambda: None
+        )
+        events = self._collect(1)
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0].text, "Part one and two")
+        # Придержанный фрагмент отброшен: второго события нет и позже.
+        time.sleep(0.95)
+        self.assertEqual(self.server.poll(timeout=0.2), [])
+
+    def test_nw_fast_pair_with_same_text_is_sent_once_promptly(self):
+        self._wait_hello()
+        self.fake.character.display_say("Ann", "Same{nw}", lambda: None)
+        self.fake.character.display_say("Ann", "Same{fast}", lambda: None)
+        # Пара {nw}/{fast} с одинаковым текстом: одно событие и без ожидания
+        # 0.8-секундного таймаута.
+        events = self._collect(1, timeout=0.6)
+        self.assertEqual([event.text for event in events], ["Same"])
+        time.sleep(0.9)
+        self.assertEqual(self.server.poll(timeout=0.15), [])
+
+    def test_nw_without_fast_is_flushed_by_timeout(self):
+        self._wait_hello()
+        self.fake.character.display_say("Ann", "Wait for it{nw}", lambda: None)
+        # Сразу фрагмент не отправляется.
+        self.assertEqual(self.server.poll(timeout=0.3), [])
+        events = self._collect(1, timeout=2.0)
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0].text, "Wait for it")
+        self.assertEqual(events[0].kind, "dialogue")
+        self.assertEqual(events[0].meta, {"mode": "adv"})
+
+    def test_fast_without_pair_sends_full_line(self):
+        self._wait_hello()
+        self.fake.character.display_say(
+            "Ann", "Whole {fast}line stays", lambda: None
+        )
+        events = self._collect(1)
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0].text, "Whole line stays")
+        time.sleep(0.9)
+        self.assertEqual(self.server.poll(timeout=0.15), [])
+
+    def test_done_discards_text_after_tag(self):
+        self._wait_hello()
+        self.fake.character.display_say(
+            "Ann", "Visible{done}hidden tail", lambda: None
+        )
+        events = self._collect(1)
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0].text, "Visible")
+        # Если до {done} текста нет — событие вообще не отправляется.
+        self.fake.character.display_say("Ann", "{done}only hidden", lambda: None)
+        self.assertEqual(self.server.poll(timeout=0.3), [])
+
+    # --- выборы/меню -------------------------------------------------------
+
+    def test_display_menu_sends_one_choice_event(self):
+        self._wait_hello()
+        items = [
+            ("Go north", "north"),
+            ("Caption without value", None),
+            ("Go with [player_name] {i}now{/i}", "south"),
+            ("Third {w}option", "third"),
+        ]
+        result = self.fake.store.menu(items, type="adv")
+        self.assertEqual(result, "menu-result")
+        self.assertEqual(len(self.fake.menu_calls), 1)
+        call = self.fake.menu_calls[0]
+        self.assertIs(call["items"], items)
+        self.assertEqual(call["kwargs"], {"type": "adv"})
+
+        events = self._collect(1)
+        self.assertEqual(len(events), 1)
+        event = events[0]
+        self.assertEqual(event.kind, "choice")
+        self.assertEqual(event.engine, "renpy")
+        self.assertEqual(event.speaker, "")
+        self.assertEqual(event.meta, {"mode": "adv"})
+        self.assertEqual(
+            event.text, "Go north\nGo with Alice now\nThird option"
+        )
+        payload = self._parse_raw(event)
+        self.assertEqual(payload["kind"], "choice")
+        self.assertEqual(payload["engine"], "renpy")
+        self.assertEqual(payload["meta"], {"mode": "adv"})
+        self.assertEqual(payload["speaker"], "")
+        self.assertEqual(self.server.poll(timeout=0.3), [])
+
+    def test_menu_operator_chain_and_nvl_mode(self):
+        self._wait_hello()
+        result = self.fake.exports.menu(
+            [("Yes", True), ("No", False)], type="nvl"
+        )
+        self.assertEqual(result, "menu-result")
+        events = self._collect(1)
+        self.assertEqual(len(events), 1)
+        event = events[0]
+        self.assertEqual(event.kind, "choice")
+        self.assertEqual(event.text, "Yes\nNo")
+        self.assertEqual(event.meta, {"mode": "nvl"})
+        self.assertEqual(len(self.fake.menu_calls), 1)
+        self.assertEqual(self.server.poll(timeout=0.3), [])
+
+    def test_display_menu_without_choices_sends_nothing(self):
+        self._wait_hello()
+        result = self.fake.exports.display_menu(
+            [("Only a caption", None), (None, "no label")], type="adv"
+        )
+        self.assertEqual(result, "menu-result")
+        self.assertEqual(len(self.fake.menu_calls), 1)
+        self.assertEqual(self.server.poll(timeout=0.3), [])
 
 
 # ---------------------------------------------------------------------------

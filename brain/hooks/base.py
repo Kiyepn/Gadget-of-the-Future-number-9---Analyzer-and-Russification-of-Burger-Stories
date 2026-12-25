@@ -21,13 +21,36 @@ SOURCE_RENPY = "renpy"
 SOURCE_CLIPBOARD = "clipboard"
 SOURCE_SCREEN = "screen"
 SOURCE_SCREENSHOT = "screenshot"
+SOURCE_TEXTTRACTOR = "textractor"
 
 SOURCE_LABELS = {
     SOURCE_RENPY: "Ren'Py-хук",
     SOURCE_CLIPBOARD: "буфер обмена",
     SOURCE_SCREEN: "авто-OCR области",
     SOURCE_SCREENSHOT: "Win+Shift+S",
+    SOURCE_TEXTTRACTOR: "Textractor",
 }
+
+#: Тип реплики. Выборы/меню не должны попадать в память диалога и лор как
+#: обычные реплики; narration — текст без говорящего (его сохраняем в памяти,
+#: но лор по нему не запускаем).
+KIND_DIALOGUE = "dialogue"
+KIND_CHOICE = "choice"
+KIND_NARRATION = "narration"
+KINDS = (KIND_DIALOGUE, KIND_CHOICE, KIND_NARRATION)
+
+#: Движок/источник движка. Значения не ограничиваем жёстко: новые движки
+#: (rpgmaker, unity и т.п.) смогут присылать свои имена; известные — константы.
+ENGINE_RENPY = "renpy"
+ENGINE_TEXTTRACTOR = "textractor"
+ENGINE_RPGMAKER = "rpgmaker"
+ENGINE_UNITY = "unity"
+
+
+def normalize_kind(value, default=KIND_DIALOGUE):
+    """Приводит kind к одному из KINDS; неизвестное значение — default."""
+    name = str(value or "").strip().lower()
+    return name if name in KINDS else default
 
 
 @dataclass(frozen=True)
@@ -44,6 +67,12 @@ class TextEvent:
     source: str = ""
     raw: str = ""
     received_at: float = field(default_factory=time.monotonic)
+    #: "dialogue" | "choice" | "narration" (см. KIND_*).
+    kind: str = KIND_DIALOGUE
+    #: "renpy" | "textractor" | "rpgmaker" | "unity" | "" (неизвестно/OCR).
+    engine: str = ""
+    #: Необязательные метаданные движка, например {"mode": "nvl"}.
+    meta: dict = field(default_factory=dict)
 
     def display_text(self):
         """Текст для перевода и карточки: «Имя: реплика» (если имя известно)."""
@@ -66,7 +95,14 @@ class TextEvent:
             source=self.source,
             raw=self.raw,
             received_at=self.received_at,
+            kind=self.kind,
+            engine=self.engine,
+            meta=dict(self.meta or {}),
         )
+
+    @property
+    def is_choice(self):
+        return self.kind == KIND_CHOICE
 
 
 class TextSource(ABC):

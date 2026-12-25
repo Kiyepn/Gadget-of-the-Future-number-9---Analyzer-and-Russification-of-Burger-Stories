@@ -178,7 +178,8 @@ CAPTURE_MODE_KEYS = {v: k for k, v in CAPTURE_MODE_LABELS.items()}
 CAPTURE_HINTS = {
     "hook": (
         "Хуки сами подхватывают текст: Ren'Py-мод (только для Ren'Py 7/8), буфер "
-        "обмена (в игре Shift+C) или авто-OCR области (для любой игры). "
+        "обмена (Ren'Py Shift+C; LunaTranslator/Textractor — оригинал) или "
+        "авто-OCR области (для любой игры). "
         "Win+Shift+S остаётся запасным вариантом."
     ),
     "screenshot": (
@@ -192,6 +193,14 @@ HOOK_SCOPE_HINT = (
     "Ren'Py-хук работает только с играми на Ren'Py 7/8 (папка с game/ и renpy/). "
     "Для Steins;Gate (MAGES.), Unity и других движков используй авто-OCR области: "
     "он работает с любой игрой и может показывать перевод поверх текста."
+)
+
+#: Нативные Win32-игры (Steins;Gate и др.): два готовых пути без Ren'Py-мода.
+NATIVE_HOOK_HINT = (
+    "Нативные игры (Steins;Gate, Kirikiri, SiglusEngine и др.): в LunaTranslator "
+    "включи вывод исходного текста в буфер обмена и отметь «Ловить текст из "
+    "буфера» ниже — либо настрой TextractorCLI (hook_textractor_* в settings.json, "
+    "см. README). Это даёт точный текст без OCR."
 )
 
 
@@ -660,6 +669,12 @@ class TranslatorLauncher(ctk.CTk):
             wraplength=520, justify="left",
         )
         self.clipboard_target_hint.pack(fill="x", padx=20, pady=(4, 4))
+
+        self.native_hook_hint = ctk.CTkLabel(
+            card, text=NATIVE_HOOK_HINT, font=ctk.CTkFont(size=11),
+            text_color=MUTED, wraplength=520, justify="left",
+        )
+        self.native_hook_hint.pack(fill="x", padx=20, pady=(0, 4))
 
         self._capture_divider(card)
 

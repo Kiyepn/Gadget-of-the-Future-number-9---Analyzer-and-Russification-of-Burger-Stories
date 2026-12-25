@@ -337,6 +337,10 @@ class Overlay:
         self._mode = None
         self._translation = ""
         self._source = ""
+        #: kind/engine/meta последней реплики (dialogue/choice/narration).
+        self._kind = "dialogue"
+        self._engine = ""
+        self._meta = {}
         self._status_text = ""
         self._status_kind = "info"
         self._auto_hide_ms = 0
@@ -375,10 +379,15 @@ class Overlay:
         self._ready.wait(timeout)
         return self._running and self._ready.is_set()
 
-    def show_translation(self, source, translation):
+    def show_translation(
+        self, source, translation, kind="dialogue", engine="", meta=None
+    ):
         if not self._running:
             return
-        self._queue.put(("show_translation", source, translation))
+        self._queue.put((
+            "show_translation", source, translation,
+            str(kind or "dialogue"), str(engine or ""), dict(meta or {}),
+        ))
 
     def show_status(self, text, kind="info", duration=None):
         if not self._running:
@@ -642,7 +651,12 @@ class Overlay:
     def _handle(self, item):
         command = item[0]
         if command == "show_translation":
-            self._handle_show_translation(item[1], item[2])
+            self._handle_show_translation(
+                item[1], item[2],
+                item[3] if len(item) > 3 else "dialogue",
+                item[4] if len(item) > 4 else "",
+                item[5] if len(item) > 5 else None,
+            )
         elif command == "show_status":
             self._handle_show_status(item[1], item[2], item[3])
         elif command == "update_config":
@@ -657,16 +671,24 @@ class Overlay:
 
 # ============ обработчики ============
 
-    def _handle_show_translation(self, source, translation):
+    def _handle_show_translation(
+        self, source, translation, kind="dialogue", engine="", meta=None
+    ):
         self._mode = "translation"
         self._translation = translation or ""
         self._source = source or ""
+        self._kind = str(kind or "dialogue").strip().lower()
+        self._engine = str(engine or "").strip().lower()
+        self._meta = dict(meta or {})
         self._status_text = ""
         self._status_kind = "info"
         # Поверх текста новеллы перевод — это «заплатка» на тексте: держим её
         # до следующей реплики/F7, а не прячем по таймеру.
+        # Выборы/меню ждут решения игрока — карточка не должна исчезать по
+        # таймеру, даже если оверлей не в режиме «поверх текста».
         self._auto_hide_ms = (
-            0 if self._region_mode_active() else int(self._duration * 1000)
+            0 if (self._region_mode_active() or self._kind == "choice")
+            else int(self._duration * 1000)
         )
         self._show()
 
@@ -676,6 +698,9 @@ class Overlay:
         self._status_kind = kind if kind in ("info", "ok", "error") else "info"
         self._translation = ""
         self._source = ""
+        self._kind = "dialogue"
+        self._engine = ""
+        self._meta = {}
         if duration is None:
             self._auto_hide_ms = int(self._duration * 1000)
         elif duration > 0:
