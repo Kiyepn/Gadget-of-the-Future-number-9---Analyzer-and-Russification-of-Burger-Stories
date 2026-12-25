@@ -793,35 +793,171 @@ class TranslateWithProviderTests(unittest.TestCase):
 
 
 class UnknownTermsTests(unittest.TestCase):
-    """Проверка неизвестных модели слов тоже идёт через провайдера."""
+    """Проверка неизвестных модели слов идёт через выбранную модель Ollama."""
 
-    def test_uses_provider_and_parses_json_array(self):
+    @staticmethod
+    def _provider(content):
         provider = mock.MagicMock()
         provider.__enter__.return_value = provider  # with ... as provider:
-        provider.generate.return_value = '["Jia Xichun", "Ryoshu"]'
+        provider.generate.return_value = content
+        return provider
+
+    def test_uses_provider_and_parses_json_array(self):
+        provider = self._provider('["Jia Xichun", "Ryoshu"]')
+        settings = {"provider": "ollama", "ollama_model": "qwen2.5:7b"}
         with mock.patch.object(llm, "make_provider", return_value=provider) as factory:
-            terms = llm._unknown_terms_from_model("some text")
+            terms = llm._unknown_terms_from_model("some text", settings=settings)
 
         self.assertEqual(terms, ["Jia Xichun", "Ryoshu"])
         self.assertEqual(factory.call_args.args[0], "ollama")
-        # Модель берётся из config.MODEL_NAME, как до рефакторинга: настройки
-        # на каждом кадре не читаем.
+        # Модель — выбранная в settings.json, а не жёстко config.MODEL_NAME.
         self.assertEqual(
-            factory.call_args.args[1], {"ollama_model": llm.config.MODEL_NAME}
+            factory.call_args.args[1], {"ollama_model": "qwen2.5:7b"}
         )
         provider.__enter__.assert_called_once()
         provider.__exit__.assert_called_once()
 
+    def test_empty_model_setting_falls_back_to_config_model(self):
+        provider = self._provider("[]")
+        settings = {"provider": "ollama", "ollama_model": "   "}
+        with mock.patch.object(llm, "make_provider", return_value=provider) as factory:
+            self.assertEqual(
+                llm._unknown_terms_from_model("text", settings=settings), []
+            )
+        self.assertEqual(
+            factory.call_args.args[1], {"ollama_model": llm.config.MODEL_NAME}
+        )
+
+    def test_missing_model_setting_falls_back_to_config_model(self):
+        provider = self._provider("[]")
+        with mock.patch.object(llm, "make_provider", return_value=provider) as factory:
+            self.assertEqual(
+                llm._unknown_terms_from_model(
+                    "text", settings={"provider": "ollama"}
+                ),
+                [],
+            )
+        self.assertEqual(
+            factory.call_args.args[1], {"ollama_model": llm.config.MODEL_NAME}
+        )
+
+    def test_direct_call_reads_settings_when_not_passed(self):
+        provider = self._provider("[]")
+        settings = {"provider": "ollama", "ollama_model": "llama3.2:3b"}
+        with mock.patch.object(llm, "load_settings", return_value=settings), \
+                mock.patch.object(llm, "make_provider", return_value=provider) as factory:
+            llm._unknown_terms_from_model("text")
+        self.assertEqual(
+            factory.call_args.args[1], {"ollama_model": "llama3.2:3b"}
+        )
+
+    def test_unreadable_settings_falls_back_to_config_model(self):
+        provider = self._provider("[]")
+        with mock.patch.object(llm, "load_settings", side_effect=OSError("boom")), \
+                mock.patch.object(llm, "make_provider", return_value=provider) as factory:
+            llm._unknown_terms_from_model("text")
+        self.assertEqual(
+            factory.call_args.args[1], {"ollama_model": llm.config.MODEL_NAME}
+        )
+
+    def test_non_ollama_provider_returns_empty(self):
+        settings = {
+            "provider": "deepseek",
+            "ollama_model": "qwen2.5:7b",
+            "deepseek_model": "deepseek-chat",
+            "api_key": "sk-test",
+        }
+        # Даже если в settings.json провайдер ollama, важен переданный provider.
+        with mock.patch.object(
+            llm, "load_settings", return_value={"provider": "ollama", "ollama_model": "x"}
+        ), mock.patch.object(llm, "make_provider") as factory:
+            self.assertEqual(
+                llm._unknown_terms_from_model("text", settings=settings), []
+            )
+        factory.assert_not_called()
+
     def test_provider_failure_returns_empty(self):
+        settings = {"provider": "ollama", "ollama_model": "qwen2.5:3b"}
         with mock.patch.object(llm, "make_provider", side_effect=OSError("down")):
-            self.assertEqual(llm._unknown_terms_from_model("text"), [])
+            self.assertEqual(
+                llm._unknown_terms_from_model("text", settings=settings), []
+            )
 
     def test_garbage_response_returns_empty(self):
-        provider = mock.MagicMock()
-        provider.__enter__.return_value = provider
-        provider.generate.return_value = "no json here"
+        provider = self._provider("no json here")
+        settings = {"provider": "ollama", "ollama_model": "qwen2.5:3b"}
         with mock.patch.object(llm, "make_provider", return_value=provider):
-            self.assertEqual(llm._unknown_terms_from_model("text"), [])
+            self.assertEqual(
+                llm._unknown_terms_from_model("text", settings=settings), []
+            )
+
+
+class UnknownTermsSettingsPropagationTests(unittest.TestCase):
+    """settings из translate доходят до выбора модели для unknown-check."""
+
+    SETTINGS = {"provider": "ollama", "ollama_model": "qwen2.5:7b", "api_key": ""}
+
+    def test_web_context_passes_settings_to_unknown_check(self):
+        with mock.patch.object(llm.config, "ENABLE_WEB_SEARCH", True), \
+                mock.patch.object(llm.config, "USE_MODEL_UNKNOWN_CHECK", True), \
+                mock.patch.object(llm, "load_glossary", return_value={}), \
+                mock.patch.object(
+                    llm.web_search, "extract_candidate_terms", return_value=[]
+                ), \
+                mock.patch.object(
+                    llm, "_unknown_terms_from_model", return_value=[]
+                ) as unknown:
+            self.assertEqual(
+                llm._get_web_context("Some text", settings=self.SETTINGS), ""
+            )
+
+        unknown.assert_called_once_with("Some text", settings=self.SETTINGS)
+
+    def test_build_translation_prompt_passes_settings_to_web_context(self):
+        with mock.patch.object(llm, "load_characters", return_value={}), \
+                mock.patch.object(llm, "format_memory_for_prompt", return_value=""), \
+                mock.patch.object(llm, "format_glossary_for_prompt", return_value=""), \
+                mock.patch.object(llm, "_get_web_context", return_value="") as web:
+            llm._build_translation_prompt("Some text", settings=self.SETTINGS)
+
+        web.assert_called_once_with("Some text", settings=self.SETTINGS)
+
+    def test_translate_uses_settings_for_unknown_check_model(self):
+        translation_provider = mock.Mock()
+        translation_provider.label = "Ollama"
+        translation_provider.generate.return_value = "Ок"
+        unknown_provider = UnknownTermsTests._provider("[]")
+
+        with mock.patch.object(llm.config, "ENABLE_WEB_SEARCH", True), \
+                mock.patch.object(llm.config, "USE_MODEL_UNKNOWN_CHECK", True), \
+                mock.patch.object(llm, "load_glossary", return_value={}), \
+                mock.patch.object(llm, "load_characters", return_value={}), \
+                mock.patch.object(llm, "format_memory_for_prompt", return_value=""), \
+                mock.patch.object(
+                    llm, "format_characters_for_prompt", return_value=""
+                ), \
+                mock.patch.object(llm, "format_glossary_for_prompt", return_value=""), \
+                mock.patch.object(
+                    llm.web_search, "extract_candidate_terms", return_value=[]
+                ), \
+                mock.patch.object(llm.web_search, "lookup_terms") as lookup, \
+                mock.patch.object(
+                    llm, "make_provider", return_value=unknown_provider
+                ) as factory, \
+                mock.patch.object(llm, "save_memory"):
+            result = llm.translate(
+                "Some text", provider=translation_provider, settings=self.SETTINGS
+            )
+
+        self.assertEqual(result, "Ок")
+        factory.assert_called_once()
+        self.assertEqual(factory.call_args.args[0], "ollama")
+        # Если бы settings не прокидывались, вызов прочитал бы settings.json
+        # (или config.MODEL_NAME), а не qwen2.5:7b из аргумента translate.
+        self.assertEqual(
+            factory.call_args.args[1], {"ollama_model": "qwen2.5:7b"}
+        )
+        lookup.assert_not_called()
 
 
 class ProviderHotSwapTests(unittest.TestCase):

@@ -11,9 +11,7 @@
 customtkinter
 requests
 pillow
-numpy
 pynput
-pystray
 
 # --- OCR: Windows Native (Windows.Media.Ocr) ---
 # winrt-runtime — нативная часть проекции WinRT; остальные пакеты — обёртки

@@ -374,6 +374,13 @@ class AnalyzeCharacterTests(unittest.TestCase):
             llm.analyze_character("Alice: hello", {"provider": "ollama"})
         thread.assert_not_called()
 
+    def test_known_character_is_skipped_case_insensitively(self):
+        # OCR может отдать «ALICE: ...», хотя сохранён «Alice».
+        with mock.patch.object(llm, "load_characters", return_value={"Alice": "уже есть"}), \
+                mock.patch.object(llm.threading, "Thread") as thread:
+            llm.analyze_character("ALICE: hello", {"provider": "ollama"})
+        thread.assert_not_called()
+
     def test_without_settings_falls_back_to_load_settings(self):
         captured = {}
         settings = {"provider": "ollama", "ollama_model": "qwen2.5:3b", "api_key": ""}
@@ -442,6 +449,49 @@ class LoreDeduplicationTests(unittest.TestCase):
                 mock.patch.object(llm.threading, "Thread", self._fake_thread(started)):
             llm.analyze_character("Alice: hello", {"provider": "ollama", "ollama_model": "qwen2.5:3b"})
         self.assertEqual(started, [])
+
+    def test_new_character_is_still_analyzed(self):
+        started = []
+        settings = {"provider": "ollama", "ollama_model": "qwen2.5:3b"}
+        with mock.patch.object(
+            llm, "load_characters", return_value={"Alice": "уже есть"}
+        ), mock.patch.object(llm.threading, "Thread", self._fake_thread(started)):
+            llm.analyze_character("Bob: hello there", settings)
+        self.assertEqual(started, ["Bob"])
+
+    def test_in_flight_check_is_case_insensitive(self):
+        started = []
+        settings = {"provider": "ollama", "ollama_model": "qwen2.5:3b"}
+        llm._LORE_INFLIGHT.add("Alice")
+        with mock.patch.object(llm, "load_characters", return_value={}), \
+                mock.patch.object(llm.threading, "Thread", self._fake_thread(started)):
+            llm.analyze_character("ALICE: hello", settings)
+        self.assertEqual(started, [])
+
+    def test_retry_check_is_case_insensitive(self):
+        started = []
+        settings = {"provider": "ollama", "ollama_model": "qwen2.5:3b"}
+        llm._LORE_LAST_ATTEMPT["Alice"] = time.monotonic()
+        with mock.patch.object(llm, "load_characters", return_value={}), \
+                mock.patch.object(llm.threading, "Thread", self._fake_thread(started)):
+            llm.analyze_character("ALICE: hello", settings)
+        self.assertEqual(started, [])
+
+    def test_same_character_in_other_case_does_not_start_twice(self):
+        started = []
+        settings = {"provider": "ollama", "ollama_model": "qwen2.5:3b"}
+        with mock.patch.object(llm, "load_characters", return_value={}), \
+                mock.patch.object(llm.threading, "Thread", self._fake_thread(started)):
+            llm.analyze_character("Alice: hello", settings)
+            llm.analyze_character("ALICE: hello", settings)
+        self.assertEqual(started, ["Alice"])
+        self.assertEqual(len(llm._LORE_INFLIGHT), 1)
+
+    def test_release_removes_in_flight_variant_without_case(self):
+        llm._LORE_INFLIGHT.add("Alice")
+        llm._lore_release("ALICE")
+        self.assertNotIn("Alice", llm._LORE_INFLIGHT)
+        self.assertTrue(llm._lore_should_skip("alice"))
 
     def test_background_analyze_releases_in_flight(self):
         llm._LORE_INFLIGHT.add("Alice")

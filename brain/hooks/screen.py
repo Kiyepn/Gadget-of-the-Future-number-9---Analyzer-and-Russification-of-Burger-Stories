@@ -55,6 +55,9 @@ MAX_INTERVAL = 5.0
 #: Как часто максимум писать в журнал об ошибке снимка/OCR (секунды).
 ERROR_LOG_INTERVAL = 10.0
 
+#: OpenProcess: доступ к полному имени образа процесса (Windows Vista+).
+_PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+
 
 def _as_int(value):
     """Приводит элемент области к int; bool и мусор считаются ошибкой."""
@@ -135,6 +138,58 @@ def launcher_window_title(title):
     return has_app and has_launcher
 
 
+def _configure_user32(user32):
+    """Задаёт явные прототипы Win32-функций user32 (64-bit safe).
+
+    Без ``argtypes``/``restype`` ctypes считает аргументы и результат ``int``
+    (32 бита): на 64-битной Windows HWND обрезается, а POINT/RECT передаются
+    неверно. Прототипы общие для :func:`find_own_window_rects`,
+    :func:`find_game_window_rects` и :func:`game_window_visible`, поэтому
+    настраиваются в одном месте. Вызывающие функции оборачивают настройку в
+    ``try/except`` и при ошибке возвращают безопасное значение.
+    """
+    import ctypes
+    import ctypes.wintypes as wt
+
+    enum_proc = ctypes.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
+    prototypes = {
+        "WindowFromPoint": ([wt.POINT], wt.HWND),
+        "GetWindowThreadProcessId": (
+            [wt.HWND, ctypes.POINTER(wt.DWORD)], wt.DWORD,
+        ),
+        "IsWindowVisible": ([wt.HWND], wt.BOOL),
+        "GetWindowRect": ([wt.HWND, ctypes.POINTER(wt.RECT)], wt.BOOL),
+        "IsIconic": ([wt.HWND], wt.BOOL),
+        "GetAncestor": ([wt.HWND, wt.UINT], wt.HWND),
+        "GetWindow": ([wt.HWND, wt.UINT], wt.HWND),
+        "GetWindowTextLengthW": ([wt.HWND], ctypes.c_int),
+        "GetWindowTextW": ([wt.HWND, wt.LPWSTR, ctypes.c_int], ctypes.c_int),
+        "GetClassNameW": ([wt.HWND, wt.LPWSTR, ctypes.c_int], ctypes.c_int),
+        # EnumWindows получает указатель на callback: на 64-битной Windows его
+        # тип тоже должен быть явным.
+        "EnumWindows": ([enum_proc, wt.LPARAM], wt.BOOL),
+    }
+    for name, (argtypes, restype) in prototypes.items():
+        function = getattr(user32, name)
+        function.argtypes = argtypes
+        function.restype = restype
+
+
+def _configure_kernel32(kernel32):
+    """Явные прототипы kernel32 для чтения имени exe по PID (64-bit safe)."""
+    import ctypes
+    import ctypes.wintypes as wt
+
+    kernel32.OpenProcess.restype = wt.HANDLE
+    kernel32.OpenProcess.argtypes = [wt.DWORD, wt.BOOL, wt.DWORD]
+    kernel32.QueryFullProcessImageNameW.restype = wt.BOOL
+    kernel32.QueryFullProcessImageNameW.argtypes = [
+        wt.HANDLE, wt.DWORD, wt.LPWSTR, ctypes.POINTER(wt.DWORD),
+    ]
+    kernel32.CloseHandle.restype = wt.BOOL
+    kernel32.CloseHandle.argtypes = [wt.HANDLE]
+
+
 def find_own_window_rects():
     """Прямоугольники видимых окон лаунчера и панели задач (физ. пиксели).
 
@@ -151,6 +206,7 @@ def find_own_window_rects():
         import ctypes.wintypes as wt
 
         user32 = ctypes.windll.user32
+        _configure_user32(user32)
         rects = []
 
         def _visible_cell_rects(hwnd, left, top, width, height, cols=8, rows=8):
@@ -164,8 +220,6 @@ def find_own_window_rects():
             """
             cells = []
             try:
-                user32.GetAncestor.restype = ctypes.c_void_p
-                user32.GetAncestor.argtypes = [ctypes.c_void_p, ctypes.c_uint]
                 for row in range(rows):
                     y0 = top + height * row // rows
                     y1 = top + height * (row + 1) // rows
@@ -293,15 +347,8 @@ def find_game_window_rects(exe_names):
 
         user32 = ctypes.windll.user32
         kernel32 = ctypes.windll.kernel32
-        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
-        kernel32.OpenProcess.restype = wt.HANDLE
-        kernel32.OpenProcess.argtypes = [wt.DWORD, wt.BOOL, wt.DWORD]
-        kernel32.QueryFullProcessImageNameW.restype = wt.BOOL
-        kernel32.QueryFullProcessImageNameW.argtypes = [
-            wt.HANDLE, wt.DWORD, wt.LPWSTR, ctypes.POINTER(wt.DWORD),
-        ]
-        kernel32.CloseHandle.restype = wt.BOOL
-        kernel32.CloseHandle.argtypes = [wt.HANDLE]
+        _configure_user32(user32)
+        _configure_kernel32(kernel32)
         rects = []
         cache = {}
 
@@ -311,7 +358,9 @@ def find_game_window_rects(exe_names):
             name = ""
             handle = None
             try:
-                handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
+                handle = kernel32.OpenProcess(
+                    _PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid)
+                )
                 if handle:
                     size = wt.DWORD(1024)
                     buf = ctypes.create_unicode_buffer(1024)
@@ -419,19 +468,8 @@ def game_window_visible(region, exe_names, finder=None):
 
         user32 = ctypes.windll.user32
         kernel32 = ctypes.windll.kernel32
-        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
-        kernel32.OpenProcess.restype = wt.HANDLE
-        kernel32.OpenProcess.argtypes = [wt.DWORD, wt.BOOL, wt.DWORD]
-        kernel32.QueryFullProcessImageNameW.restype = wt.BOOL
-        kernel32.QueryFullProcessImageNameW.argtypes = [
-            wt.HANDLE, wt.DWORD, wt.LPWSTR, ctypes.POINTER(wt.DWORD),
-        ]
-        kernel32.CloseHandle.restype = wt.BOOL
-        kernel32.CloseHandle.argtypes = [wt.HANDLE]
-        user32.GetAncestor.restype = ctypes.c_void_p
-        user32.GetAncestor.argtypes = [ctypes.c_void_p, ctypes.c_uint]
-        user32.GetWindow.restype = ctypes.c_void_p
-        user32.GetWindow.argtypes = [ctypes.c_void_p, ctypes.c_uint]
+        _configure_user32(user32)
+        _configure_kernel32(kernel32)
         own_pid = os.getpid()
         cache = {}
 
@@ -443,7 +481,7 @@ def game_window_visible(region, exe_names, finder=None):
             handle = None
             try:
                 handle = kernel32.OpenProcess(
-                    PROCESS_QUERY_LIMITED_INFORMATION, False, pid
+                    _PROCESS_QUERY_LIMITED_INFORMATION, False, pid
                 )
                 if handle:
                     size = wt.DWORD(1024)
@@ -469,16 +507,18 @@ def game_window_visible(region, exe_names, finder=None):
                 hit = user32.WindowFromPoint(wt.POINT(int(px), int(py)))
                 if not hit:
                     return ""
-                root = user32.GetAncestor(ctypes.c_void_p(int(hit)), 2) or hit
-                current = ctypes.c_void_p(int(root))
+                root = user32.GetAncestor(hit, 2) or hit
+                current = int(root)
                 for _ in range(16):
-                    if not current or not current.value:
+                    if not current:
                         return ""
                     pid = wt.DWORD()
                     user32.GetWindowThreadProcessId(current, ctypes.byref(pid))
                     if int(pid.value) != own_pid:
                         return _exe_for_pid(pid.value)
-                    current = user32.GetWindow(current, 2)  # GW_HWNDNEXT
+                    # GetWindow возвращает HWND (int/None), поэтому для
+                    # следующего шага снова приводим его к int, а не .value.
+                    current = int(user32.GetWindow(current, 2) or 0)  # GW_HWNDNEXT
                 return ""
             except Exception:
                 return ""

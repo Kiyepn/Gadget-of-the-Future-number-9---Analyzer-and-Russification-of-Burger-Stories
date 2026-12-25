@@ -880,6 +880,164 @@ class VirtualScreenRectTests(unittest.TestCase):
         self.assertLessEqual(y, 0)
 
 
+# ============ Win32-прототипы ============
+
+
+class Win32PrototypeTests(unittest.TestCase):
+    """Явные прототипы user32: без них ctypes на 64-битной Windows режет HWND."""
+
+    @staticmethod
+    def _expected():
+        import ctypes
+        import ctypes.wintypes as wt
+
+        return {
+            "WindowFromPoint": ([wt.POINT], wt.HWND),
+            "GetWindowThreadProcessId": (
+                [wt.HWND, ctypes.POINTER(wt.DWORD)], wt.DWORD,
+            ),
+            "IsWindowVisible": ([wt.HWND], wt.BOOL),
+            "GetWindowRect": ([wt.HWND, ctypes.POINTER(wt.RECT)], wt.BOOL),
+            "IsIconic": ([wt.HWND], wt.BOOL),
+            "GetAncestor": ([wt.HWND, wt.UINT], wt.HWND),
+            "GetWindow": ([wt.HWND, wt.UINT], wt.HWND),
+            "GetWindowTextLengthW": ([wt.HWND], ctypes.c_int),
+            "GetWindowTextW": (
+                [wt.HWND, wt.LPWSTR, ctypes.c_int], ctypes.c_int,
+            ),
+            "GetClassNameW": (
+                [wt.HWND, wt.LPWSTR, ctypes.c_int], ctypes.c_int,
+            ),
+        }
+
+    @unittest.skipUnless(
+        sys.platform == "win32", "Win32 user32 доступен только на Windows"
+    )
+    def test_configure_user32_sets_explicit_prototypes(self):
+        import ctypes
+        import ctypes.wintypes as wt
+
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        screen_mod._configure_user32(user32)
+        for name, (argtypes, restype) in self._expected().items():
+            function = getattr(user32, name)
+            self.assertEqual(function.argtypes, argtypes, name)
+            self.assertIs(function.restype, restype, name)
+        # EnumWindows получает callback — его прототип тоже должен быть задан.
+        self.assertIsNotNone(user32.EnumWindows.argtypes)
+        self.assertIs(user32.EnumWindows.restype, wt.BOOL)
+
+    @unittest.skipUnless(
+        sys.platform == "win32", "Win32 user32 доступен только на Windows"
+    )
+    def test_window_helpers_apply_user32_prototypes(self):
+        import ctypes
+
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        for name in self._expected():
+            function = getattr(user32, name)
+            function.argtypes = None
+            function.restype = None
+
+        calls = []
+        original = screen_mod._configure_user32
+
+        def spy(target):
+            calls.append(target)
+            return original(target)
+
+        # Создаём чистые прототипы на отдельном экземпляре WinDLL, чтобы
+        # проверить именно вызов helper'а каждой из трёх функций.
+        with mock.patch.object(ctypes.windll, "user32", user32):
+            with mock.patch.object(
+                screen_mod, "_configure_user32", side_effect=spy
+            ):
+                screen_mod.find_own_window_rects()
+                screen_mod.find_game_window_rects(["__no_such_game__.exe"])
+                screen_mod.game_window_visible(
+                    (0, 0, 100, 100),
+                    ["__no_such_game__.exe"],
+                    finder=lambda exes: [(0, 0, 100, 100)],
+                )
+
+        self.assertEqual(len(calls), 3)
+        self.assertTrue(all(target is user32 for target in calls))
+        for name, (argtypes, restype) in self._expected().items():
+            function = getattr(user32, name)
+            self.assertEqual(function.argtypes, argtypes, name)
+            self.assertIs(function.restype, restype, name)
+
+
+class GameWindowVisibilityTests(unittest.TestCase):
+    """game_window_visible пропускает свои окна и видит игру под оверлеем."""
+
+    @unittest.skipUnless(
+        sys.platform == "win32", "Win32 user32 доступен только на Windows"
+    )
+    def test_own_overlay_does_not_hide_game(self):
+        import ctypes
+
+        own_pid = os.getpid()
+        game_pid = own_pid + 1
+        owners = {100: own_pid, 200: game_pid, 300: own_pid + 2}
+        next_windows = {100: 200, 200: 300, 300: 0}
+
+        class FakeFunction:
+            def __init__(self, implementation):
+                self.implementation = implementation
+                self.argtypes = None
+                self.restype = None
+
+            def __call__(self, *args):
+                return self.implementation(*args)
+
+        class FakeLibrary:
+            def __init__(self, functions):
+                for name, implementation in functions.items():
+                    setattr(self, name, FakeFunction(implementation))
+
+            def __getattr__(self, name):
+                # Прототипы задаются helper'ом и для неиспользуемых здесь
+                # функций; им достаточно быть простыми заглушками.
+                function = FakeFunction(lambda *args: 0)
+                setattr(self, name, function)
+                return function
+
+        def get_window_thread_process_id(hwnd, pid_ref):
+            pid_ref._obj.value = owners[int(hwnd)]
+            return 1
+
+        def query_full_process_image_name(handle, flags, buf, size_ref):
+            buf.value = r"C:\Games\AQUA.exe"
+            return 1
+
+        fake_user32 = FakeLibrary({
+            "WindowFromPoint": lambda point: 100,
+            "GetAncestor": lambda hwnd, flags: int(hwnd),
+            "GetWindowThreadProcessId": get_window_thread_process_id,
+            "GetWindow": lambda hwnd, cmd: next_windows[int(hwnd)],
+        })
+        fake_kernel32 = FakeLibrary({
+            "OpenProcess": lambda access, inherit, pid: (
+                1 if int(pid) == game_pid else 0
+            ),
+            "QueryFullProcessImageNameW": query_full_process_image_name,
+            "CloseHandle": lambda handle: 1,
+        })
+
+        with mock.patch.object(ctypes.windll, "user32", fake_user32):
+            with mock.patch.object(ctypes.windll, "kernel32", fake_kernel32):
+                visible = screen_mod.game_window_visible(
+                    (0, 0, 200, 200),
+                    ["AQUA.exe"],
+                    finder=lambda exes: [(0, 0, 200, 200)],
+                )
+        self.assertTrue(
+            visible,
+            "оверлей своего процесса не должен считаться перекрывающим игру",
+        )
+
+
 # ============ CLI и сценарии ошибок без GUI ============
 
 

@@ -45,7 +45,7 @@ import json
 import logging
 import os
 import queue
-import shutil
+import shutil  # noqa: F401  реэкспорт: tests/код патчат launcher.shutil (тот же модуль)
 import subprocess
 import sys
 import threading
@@ -53,7 +53,7 @@ import time
 import webbrowser
 from collections import deque
 
-import requests
+import requests  # noqa: F401  реэкспорт: tests/код патчат launcher.requests (тот же модуль)
 
 # Гарантируем, что корень проекта в sys.path (нужно для импорта пакета brain).
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -86,61 +86,40 @@ from brain.version import __version__
 ctk.set_appearance_mode("dark")
 ctk.set_default_color_theme("dark-blue")
 
-# --- Ollama ---
-OLLAMA_HOST = "http://127.0.0.1:11434"
-OLLAMA_DOWNLOAD_URL = "https://ollama.com/download/windows"
-OLLAMA_PING_TIMEOUT = 1.5
-OLLAMA_MODEL_TIMEOUT = 2.5
+# --- Модули лаунчера --------------------------------------------------------
+# Тема, ярлык, Ollama и управление Ren'Py-хуком вынесены в brain/launcher_*.py.
+# Имена реэкспортируются здесь: на них опираются UI и tests/test_launcher.py.
+from brain import (  # noqa: E402
+    launcher_hooks, launcher_ollama, launcher_shortcuts, launcher_theme,
+)
+from brain.launcher_hooks import (  # noqa: E402
+    CLIPBOARD_HINT_OPEN, HookModuleUnavailable, _games_word, _short_renpy_version,
+    clipboard_target, clipboard_target_hint_text, exe_for_game, hook_status_text,
+    install_hook, installation_exe, installations_from_state, installed_games,
+    is_hook_install_error, normalize_uninstall_summary, uninstall_hook,
+)
+from brain.launcher_ollama import (  # noqa: E402
+    DEFAULT_OLLAMA_MODEL, MODEL_BY_LABEL, OLLAMA_DOWNLOAD_URL, OLLAMA_HOST,
+    OLLAMA_MODEL_CATALOG, OLLAMA_MODEL_KINDS, OLLAMA_MODEL_LABELS,
+    OLLAMA_MODEL_TIMEOUT, OLLAMA_MODELS, OLLAMA_PING_TIMEOUT, OLLAMA_PULL_TIMEOUT,
+    DownloadTracker, _ollama_model_label, check_status, download_via_api,
+    download_via_cli, format_bytes, format_duration, format_speed,
+    is_model_installed, list_models, model_names_match, normalize_model_name,
+)
+from brain.launcher_shortcuts import (  # noqa: E402
+    SHORTCUT_FILENAME, _ps_quote, create_shortcut, desktop_dir, shortcut_path,
+)
+from brain.launcher_theme import (  # noqa: E402
+    THEME_KEYS, THEME_LABELS, THEMES, normalize_theme_name, theme_globals,
+    theme_palette,
+)
+
 
 # --- Палитры лаунчера -------------------------------------------------------
-# Тема меняет оформление самого лаунчера (фон, карточки, акцент), а не только
-# карточки перевода. Значения подставляются в модульные глобалы ниже, поэтому
-# после смены темы интерфейс пересобирается (см. _rebuild_ui).
-THEMES = {
-    "violet": {
-        "bg": "#12121a", "card": "#1c1c28", "border": "#2a2a3a",
-        "text": "#e6e6ef", "muted": "#8a8aa0",
-        "accent": "#7c3aed", "accent_hover": "#8f52ff",
-    },
-    "blue": {
-        "bg": "#0e1621", "card": "#16222f", "border": "#233648",
-        "text": "#e4eef7", "muted": "#8aa0b4",
-        "accent": "#2563eb", "accent_hover": "#3b82f6",
-    },
-    "green": {
-        "bg": "#0f1714", "card": "#17251f", "border": "#264034",
-        "text": "#e4f2ea", "muted": "#8cb09c",
-        "accent": "#16a34a", "accent_hover": "#22c55e",
-    },
-    "orange": {
-        "bg": "#1a1410", "card": "#251b14", "border": "#3d2b1e",
-        "text": "#f5e9dd", "muted": "#b39a83",
-        "accent": "#ea580c", "accent_hover": "#f97316",
-    },
-    "crimson": {
-        "bg": "#1a1013", "card": "#251519", "border": "#3d2229",
-        "text": "#f7e4e8", "muted": "#b4878f",
-        "accent": "#dc2626", "accent_hover": "#ef4444",
-    },
-    "mono": {
-        "bg": "#101012", "card": "#1a1a1d", "border": "#2c2c31",
-        "text": "#e8e8ea", "muted": "#9a9aa2",
-        "accent": "#6b7280", "accent_hover": "#9ca3af",
-    },
-}
-
-THEME_LABELS = {
-    "Фиолетовая": "violet",
-    "Синяя": "blue",
-    "Зелёная": "green",
-    "Оранжевая": "orange",
-    "Багровая": "crimson",
-    "Монохромная": "mono",
-}
-THEME_KEYS = {v: k for k, v in THEME_LABELS.items()}
-
-# Значения по умолчанию; apply_theme() перезаписывает их при старте и при
-# смене темы, а интерфейс строится уже с новыми цветами.
+# Сами палитры и нормализация темы — в brain/launcher_theme.py; здесь
+# реэкспортируются THEMES/THEME_LABELS/THEME_KEYS и хранятся актуальные цвета
+# окна: apply_theme() перезаписывает их при старте и при смене темы, а
+# интерфейс строится уже с новыми цветами (см. _rebuild_ui).
 BG = THEMES["violet"]["bg"]
 CARD = THEMES["violet"]["card"]
 CARD_BORDER = THEMES["violet"]["border"]
@@ -157,238 +136,15 @@ WARN = "#fbbf24"
 def apply_theme(name):
     """Применяет палитру лаунчера. Возвращает фактическое имя темы."""
     global BG, CARD, CARD_BORDER, TEXT, MUTED, ACCENT, ACCENT_HOVER
-    name = (name or "violet").lower()
-    if name not in THEMES:
-        name = "violet"
-    theme = THEMES[name]
-    BG = theme["bg"]
-    CARD = theme["card"]
-    CARD_BORDER = theme["border"]
-    TEXT = theme["text"]
-    MUTED = theme["muted"]
-    ACCENT = theme["accent"]
-    ACCENT_HOVER = theme["accent_hover"]
-    return name
-
-
-def normalize_model_name(name):
-    """«translategemma:4b» -> («translategemma», «4b»); без тега — «latest»."""
-    raw = (name or "").strip().lower()
-    if not raw:
-        return "", ""
-    if ":" in raw:
-        base, tag = raw.rsplit(":", 1)
-        return base, (tag or "latest")
-    return raw, "latest"
-
-
-def model_names_match(left, right):
-    """Сравнивает имена моделей Ollama с учётом неявного тега «latest»."""
-    return normalize_model_name(left) == normalize_model_name(right)
-
-
-def format_bytes(value):
-    """Человекочитаемый объём для прогресса загрузки."""
-    try:
-        value = float(value)
-    except (TypeError, ValueError):
-        return "?"
-    if value >= 1024 ** 3:
-        return f"{value / 1024 ** 3:.2f} ГБ"
-    if value >= 1024 ** 2:
-        return f"{value / 1024 ** 2:.0f} МБ"
-    if value >= 1024:
-        return f"{value / 1024:.0f} КБ"
-    return f"{int(value)} Б"
-
-
-def format_speed(value):
-    """Скорость загрузки: «12.3 МБ/с», «800 КБ/с»."""
-    try:
-        value = float(value)
-    except (TypeError, ValueError):
-        return "?"
-    if value <= 0:
-        return "0 КБ/с"
-    if value >= 1024 ** 3:
-        return f"{value / 1024 ** 3:.2f} ГБ/с"
-    if value >= 1024 ** 2:
-        return f"{value / 1024 ** 2:.1f} МБ/с"
-    return f"{value / 1024:.0f} КБ/с"
-
-
-def format_duration(seconds):
-    """Сколько осталось: «~15 с», «~4 мин», «~1 ч 5 мин»."""
-    try:
-        seconds = int(round(float(seconds)))
-    except (TypeError, ValueError):
-        return "?"
-    if seconds < 1:
-        return "меньше секунды"
-    if seconds < 60:
-        return f"~{seconds} с"
-    minutes, sec = divmod(seconds, 60)
-    if minutes < 60:
-        return f"~{minutes} мин {sec:02d} с" if sec else f"~{minutes} мин"
-    hours, minutes = divmod(minutes, 60)
-    return f"~{hours} ч {minutes:02d} мин"
-
-
-class DownloadTracker:
-    """Общий прогресс, скорость и ETA загрузки модели по событиям /api/pull.
-
-    Ollama присылает прогресс по слоям: у каждого свой ``digest``, ``completed``
-    и ``total``. Поэтому «общий процент» считается как сумма по всем слоям, а
-    скорость — по скользящему окну последних секунд (мгновенная скорость скачет
-    на старте каждого слоя).
-    """
-
-    WINDOW_SECONDS = 8.0
-
-    def __init__(self):
-        self.layers = {}        # digest -> [completed, total]
-        self.samples = deque()  # (monotonic_ts, completed_bytes)
-        self.started_at = None
-
-    def update(self, digest=None, completed=None, total=None, now=None):
-        now = time.monotonic() if now is None else float(now)
-        if self.started_at is None:
-            self.started_at = now
-
-        if digest:
-            entry = self.layers.setdefault(str(digest), [0, 0])
-            if total:
-                entry[1] = max(entry[1], int(total))
-            if completed is not None:
-                entry[0] = max(entry[0], int(completed))
-
-        total_all = sum(size for _done, size in self.layers.values())
-        done_all = sum(min(done, size) for done, size in self.layers.values())
-
-        if total_all:
-            if not self.samples or done_all != self.samples[-1][1]:
-                self.samples.append((now, done_all))
-            while (
-                len(self.samples) > 1
-                and now - self.samples[0][0] > self.WINDOW_SECONDS
-            ):
-                self.samples.popleft()
-
-        speed = 0.0
-        if len(self.samples) >= 2:
-            first_ts, first_done = self.samples[0]
-            last_ts, last_done = self.samples[-1]
-            span = last_ts - first_ts
-            if span >= 0.5:
-                speed = max(0.0, (last_done - first_done) / span)
-
-        fraction = (done_all / total_all) if total_all else None
-        remaining = max(0, total_all - done_all) if total_all else None
-        eta = (remaining / speed) if (remaining is not None and speed > 0) else None
-        return {
-            "completed": done_all or None,
-            "total": total_all or None,
-            "fraction": fraction,
-            "speed": speed,
-            "remaining": remaining,
-            "eta": eta,
-        }
-
-
-def _ps_quote(value):
-    """Экранирует строку для одинарных кавычек PowerShell."""
-    return str(value).replace("'", "''")
-
-
-def desktop_dir():
-    """Путь к рабочему столу (учитывает перенос папки в OneDrive)."""
-    if os.name == "nt":
-        try:
-            import ctypes
-            from ctypes import wintypes
-
-            class _GUID(ctypes.Structure):
-                _fields_ = [
-                    ("Data1", wintypes.DWORD),
-                    ("Data2", wintypes.WORD),
-                    ("Data3", wintypes.WORD),
-                    ("Data4", ctypes.c_ubyte * 8),
-                ]
-
-            folder_id = _GUID(
-                0xB4BFCC3A, 0xDB2C, 0x424C,
-                (ctypes.c_ubyte * 8)(0xB0, 0x29, 0x7F, 0xE9, 0x9A, 0x87, 0xC6, 0x41),
-            )
-            path_ptr = ctypes.c_wchar_p()
-            shell32 = ctypes.windll.shell32
-            shell32.SHGetKnownFolderPath.restype = ctypes.c_long
-            hr = shell32.SHGetKnownFolderPath(
-                ctypes.byref(folder_id), 0, None, ctypes.byref(path_ptr)
-            )
-            if hr == 0 and path_ptr.value:
-                path = str(path_ptr.value)
-                ctypes.windll.ole32.CoTaskMemFree(path_ptr)
-                return path
-        except Exception:
-            pass
-    return os.path.join(os.environ.get("USERPROFILE", ""), "Desktop")
-
-
-def create_shortcut(lnk_path):
-    """Создаёт .lnk на рабочем столе средствами WScript.Shell.
-
-    Возвращает путь к ярлыку или None при ошибке. Цель — собранный .exe, а в
-    dev-режиме — pythonw.exe + gui_launcher.py, чтобы ярлык тоже работал.
-    """
-    if os.name != "nt":
-        return None
-
-    if getattr(sys, "frozen", False):
-        target = sys.executable
-        arguments = ""
-        icon = sys.executable
-    else:
-        pythonw = os.path.join(os.path.dirname(sys.executable), "pythonw.exe")
-        target = pythonw if os.path.exists(pythonw) else sys.executable
-        arguments = f'"{os.path.join(app_root(), "gui_launcher.py")}"'
-        icon = target
-
-    script = (
-        "$ErrorActionPreference = 'Stop'\n"
-        "$ws = New-Object -ComObject WScript.Shell\n"
-        f"$sc = $ws.CreateShortcut('{_ps_quote(lnk_path)}')\n"
-        f"$sc.TargetPath = '{_ps_quote(target)}'\n"
-        f"$sc.Arguments = '{_ps_quote(arguments)}'\n"
-        f"$sc.WorkingDirectory = '{_ps_quote(app_root())}'\n"
-        f"$sc.IconLocation = '{_ps_quote(icon)}'\n"
-        "$sc.Description = 'Гаджет Будущего - переводчик визуальных новелл'\n"
-        "$sc.Save()\n"
-    )
-
-    import tempfile
-
-    handle, script_path = tempfile.mkstemp(prefix="gadget_lnk_", suffix=".ps1")
-    try:
-        with os.fdopen(handle, "w", encoding="utf-8-sig") as stream:
-            stream.write(script)
-        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-        result = subprocess.run(
-            [
-                "powershell.exe", "-NoProfile", "-NonInteractive",
-                "-ExecutionPolicy", "Bypass", "-File", script_path,
-            ],
-            capture_output=True, text=True, timeout=60, creationflags=flags,
-        )
-        if result.returncode != 0 or not os.path.exists(lnk_path):
-            return None
-        return lnk_path
-    except Exception:
-        return None
-    finally:
-        try:
-            os.remove(script_path)
-        except OSError:
-            pass
+    palette = theme_globals(name)
+    BG = palette["BG"]
+    CARD = palette["CARD"]
+    CARD_BORDER = palette["CARD_BORDER"]
+    TEXT = palette["TEXT"]
+    MUTED = palette["MUTED"]
+    ACCENT = palette["ACCENT"]
+    ACCENT_HOVER = palette["ACCENT_HOVER"]
+    return normalize_theme_name(name)
 
 
 PROVIDER_LABELS = {
@@ -397,44 +153,6 @@ PROVIDER_LABELS = {
 }
 PROVIDER_KEYS = {v: k for k, v in PROVIDER_LABELS.items()}
 
-# Доступные модели Ollama. Один список-источник правды: из него строятся
-# подписи для выпадающего меню, проверка «модель из списка» и подсказка о типе.
-#
-# kind: "переводчик" — специализированная модель перевода (translategemma);
-#       "универсальная" — общая модель (qwen2.5 и подобные): может быть живее
-#       в разговоре, но хуже держит формат и род (проверено на qwen2.5:3b).
-# size — примерный объём памяти, нужный модели (не размер загрузки).
-OLLAMA_MODEL_CATALOG = (
-    {"model": "qwen2.5:3b", "tier": "Лёгкая", "size": "4 ГБ", "kind": "универсальная"},
-    {"model": "translategemma:4b", "tier": "Баланс", "size": "6–8 ГБ", "kind": "переводчик"},
-    {"model": "translategemma:12b", "tier": "Мощная", "size": "12 ГБ", "kind": "переводчик"},
-    {
-        "model": "translategemma:12b-it-q8_0",
-        "tier": "Максимум",
-        "size": "16 ГБ",
-        "kind": "переводчик",
-    },
-)
-
-#: Модель по умолчанию, если в настройках лежит что-то неизвестное.
-DEFAULT_OLLAMA_MODEL = "translategemma:4b"
-
-
-def _ollama_model_label(item):
-    """Подпись пункта меню: «translategemma:4b (Баланс / 6–8 ГБ)»."""
-    return f"{item['model']} ({item['tier']} / {item['size']})"
-
-
-# Имя модели -> подпись для выпадающего списка (порядок каталога сохраняется).
-OLLAMA_MODELS = {
-    item["model"]: _ollama_model_label(item) for item in OLLAMA_MODEL_CATALOG
-}
-OLLAMA_MODEL_LABELS = [OLLAMA_MODELS[item["model"]] for item in OLLAMA_MODEL_CATALOG]
-MODEL_BY_LABEL = {label: model for model, label in OLLAMA_MODELS.items()}
-#: Тип модели («переводчик» / «универсальная») — для подсказки в интерфейсе.
-OLLAMA_MODEL_KINDS = {
-    item["model"]: item["kind"] for item in OLLAMA_MODEL_CATALOG
-}
 
 POSITION_LABELS = {
     "Сверху по центру": "top-center",
@@ -474,12 +192,6 @@ HOOK_SCOPE_HINT = (
     "Ren'Py-хук работает только с играми на Ren'Py 7/8 (папка с game/ и renpy/). "
     "Для Steins;Gate (MAGES.), Unity и других движков используй авто-OCR области: "
     "он работает с любой игрой и может показывать перевод поверх текста."
-)
-
-CLIPBOARD_HINT_OPEN = (
-    "Цель не задана: принимается текст из любого приложения, кроме самого гаджета; "
-    "ссылки/код/русский текст отбрасываются. В Ren'Py нажми Shift+C в игре один "
-    "раз — после этого реплики начнут копироваться в буфер."
 )
 
 
@@ -538,63 +250,6 @@ def format_region(region):
     x, y, width, height = values
     return f"{width}×{height} в ({x}, {y})"
 
-
-def _short_renpy_version(value):
-    """«8.5.2.26010301» -> «8.5.2»; «неизвестно»/пусто -> «»."""
-    text = str(value or "").strip()
-    if not text or text.lower() in ("неизвестно", "unknown", "none", "?"):
-        return ""
-    parts = text.split(".")
-    if len(parts) >= 3 and all(part.isdigit() for part in parts[:3]):
-        return ".".join(parts[:3])
-    return text
-
-
-def _games_word(count):
-    """Склонение слова «игра» для числа установленных игр."""
-    count = abs(int(count))
-    if count % 10 == 1 and count % 100 != 11:
-        return "игра"
-    if 2 <= count % 10 <= 4 and not 12 <= count % 100 <= 14:
-        return "игры"
-    return "игр"
-
-
-def hook_status_text(installations):
-    """Строка статуса Ren'Py-хука по списку установок (см. installed_games())."""
-    games = [item for item in (installations or []) if isinstance(item, dict)]
-    if not games:
-        return "Ren'Py-хук: не установлен"
-    names = []
-    for item in games:
-        name = str(item.get("exe_name") or "").strip()
-        if not name:
-            game_dir = str(item.get("game_dir") or "").strip()
-            name = os.path.basename(game_dir.rstrip("\\/")) if game_dir else ""
-        if name and name not in names:
-            names.append(name)
-    if not names:
-        names = ["игра"]
-    if len(games) == 1:
-        version = _short_renpy_version(games[0].get("renpy_version"))
-        suffix = f" (Ren'Py {version})" if version else ""
-        return f"Ren'Py-хук: установлен — {names[0]}{suffix}"
-    return (
-        f"Ren'Py-хук: установлен — {', '.join(names)} "
-        f"({len(games)} {_games_word(len(games))})"
-    )
-
-
-def clipboard_target_hint_text(target):
-    """Подсказка о защите буфера обмена для выбранной цели (exe игры)."""
-    target = str(target or "").strip()
-    if target:
-        return (
-            f"Защита: только текст из процесса {target}. Чужие данные игнорируются. "
-            f"Чтобы игра копировала реплики, нажми в ней Shift+C один раз "
-            f"(появится «Clipboard voicing enabled»)."
-        )
-    return CLIPBOARD_HINT_OPEN
 
 
 def _self_attr(owner, name, default=None):
@@ -1674,81 +1329,23 @@ class TranslatorLauncher(ctk.CTk):
     def _installed_games(self):
         """Установки Ren'Py-хука (ленивый импорт; никогда не бросает исключений).
 
-        Основной путь — brain.hooks.renpy_mod.installed_games(); если модуль ещё
-        не готов или упал, пробуем load_state()["installations"]. Любая проблема
-        означает «хук не установлен» — лаунчер должен открываться всегда.
+        Тонкая обёртка над brain.launcher_hooks.installed_games(): логгер
+        передаём, чтобы ошибки чтения состояния попадали в журнал лаунчера.
         """
-        try:
-            from brain.hooks import renpy_mod
-        except Exception:
-            _log_to(self, "debug", "Модуль Ren'Py-хука недоступен", exc_info=True)
-            return []
-        if renpy_mod is None:
-            return []
-        try:
-            getter = getattr(renpy_mod, "installed_games", None)
-            if callable(getter):
-                games = getter()
-            else:
-                loader = getattr(renpy_mod, "load_state", None)
-                state = loader() if callable(loader) else None
-                games = state.get("installations") if isinstance(state, dict) else []
-        except Exception:
-            _log_to(self, "exception", "Не удалось прочитать состояние Ren'Py-хука")
-            return []
-        if not isinstance(games, (list, tuple)):
-            return []
-        return [item for item in games if isinstance(item, dict)]
+        return installed_games(logger=_self_attr(self, "log", None))
 
     @staticmethod
     def _installations_from_state(state):
         """Список установок из состояния install_hook/uninstall_hook; None — непонятно."""
-        if isinstance(state, list):
-            return [item for item in state if isinstance(item, dict)]
-        if isinstance(state, dict) and isinstance(state.get("installations"), list):
-            return [item for item in state["installations"] if isinstance(item, dict)]
-        return None
+        return installations_from_state(state)
 
     @staticmethod
     def _installation_exe(item):
-        if not isinstance(item, dict):
-            return ""
-        return str(item.get("exe_name") or "").strip()
+        return installation_exe(item)
 
     def _exe_for_game(self, installations, path=""):
         """Имя exe установленной игры: по пути, иначе единственная/самая свежая."""
-        games = [item for item in (installations or []) if isinstance(item, dict)]
-        if not games:
-            return ""
-        path_norm = ""
-        if path:
-            try:
-                path_norm = os.path.normcase(os.path.abspath(str(path)))
-            except (OSError, ValueError):
-                path_norm = ""
-        if path_norm:
-            for item in games:
-                exe = self._installation_exe(item)
-                if not exe:
-                    continue
-                for key in ("game_dir", "game_subdir"):
-                    location = str(item.get(key) or "").strip()
-                    if not location:
-                        continue
-                    try:
-                        loc_norm = os.path.normcase(os.path.abspath(location))
-                    except (OSError, ValueError):
-                        continue
-                    if (
-                        path_norm == loc_norm
-                        or path_norm.startswith(loc_norm + os.sep)
-                        or loc_norm.startswith(path_norm + os.sep)
-                    ):
-                        return exe
-        if len(games) == 1:
-            return self._installation_exe(games[0])
-        newest = max(games, key=lambda item: str(item.get("installed_at") or ""))
-        return self._installation_exe(newest)
+        return exe_for_game(installations, path, exe_getter=self._installation_exe)
 
     def _refresh_hook_status(self, installations=None):
         """Обновляет статус Ren'Py-хука, кнопку удаления и подсказку буфера."""
@@ -1799,26 +1396,18 @@ class TranslatorLauncher(ctk.CTk):
             self._set_status("Установка Ren'Py-хука отменена.")
             return
 
+        self._set_status("Устанавливаю Ren'Py-хук…")
         try:
-            from brain.hooks import renpy_mod
-        except Exception as exc:
-            self._set_status(f"Модуль Ren'Py-хука недоступен: {exc}", kind="error")
-            _log_to(self, "warning", "Модуль Ren'Py-хука недоступен: %s", exc)
-            return
-        installer = getattr(renpy_mod, "install_hook", None)
-        if not callable(installer):
+            state = install_hook(path)
+        except HookModuleUnavailable as exc:
+            if getattr(exc, "import_error", False):
+                _log_to(self, "warning", "Модуль Ren'Py-хука недоступен: %s", exc)
             self._set_status(
-                "Модуль Ren'Py-хука недоступен: нет функции install_hook.",
-                kind="error",
+                f"Модуль Ren'Py-хука недоступен: {exc}", kind="error"
             )
             return
-
-        self._set_status("Устанавливаю Ren'Py-хук…")
-        hook_error = getattr(renpy_mod, "HookInstallError", None)
-        try:
-            state = installer(path)
         except Exception as exc:
-            if hook_error is not None and isinstance(exc, hook_error):
+            if is_hook_install_error(exc):
                 _log_to(self, "warning", "Ren'Py-хук не установлен: %s", exc)
             else:
                 _log_to(self, "exception", "Ошибка установки Ren'Py-хука")
@@ -1863,30 +1452,19 @@ class TranslatorLauncher(ctk.CTk):
 
     def _uninstall_renpy_hook(self):
         """Удаляет Ren'Py-хук из всех игр и восстанавливает файлы из бэкапа."""
-        try:
-            from brain.hooks import renpy_mod
-        except Exception as exc:
-            self._set_status(f"Модуль Ren'Py-хука недоступен: {exc}", kind="error")
-            return
-        uninstaller = getattr(renpy_mod, "uninstall_hook", None)
-        if not callable(uninstaller):
-            self._set_status(
-                "Модуль Ren'Py-хука недоступен: нет функции uninstall_hook.",
-                kind="error",
-            )
-            return
-
         before = self._installed_games()
         before_exes = {
             self._installation_exe(item).lower()
             for item in before
             if self._installation_exe(item)
         }
-        hook_error = getattr(renpy_mod, "HookInstallError", None)
         try:
-            summary = uninstaller()
+            summary = uninstall_hook()
+        except HookModuleUnavailable as exc:
+            self._set_status(f"Модуль Ren'Py-хука недоступен: {exc}", kind="error")
+            return
         except Exception as exc:
-            if hook_error is not None and isinstance(exc, hook_error):
+            if is_hook_install_error(exc):
                 _log_to(self, "warning", "Ren'Py-хук не удалён: %s", exc)
             else:
                 _log_to(self, "exception", "Ошибка удаления Ren'Py-хука")
@@ -1894,19 +1472,12 @@ class TranslatorLauncher(ctk.CTk):
             self._refresh_hook_status()
             return
 
-        summary = summary if isinstance(summary, dict) else {}
-        raw_errors = summary.get("errors")
-        errors = (
-            [str(err) for err in raw_errors if str(err).strip()]
-            if isinstance(raw_errors, (list, tuple))
-            else []
-        )
-        raw_removed = summary.get("removed")
-        removed = list(raw_removed) if isinstance(raw_removed, (list, tuple)) else []
-        raw_restored = summary.get("restored")
-        restored = list(raw_restored) if isinstance(raw_restored, (list, tuple)) else []
-        if "state" in summary:
-            after = self._installations_from_state(summary.get("state")) or []
+        report = normalize_uninstall_summary(summary)
+        errors = report["errors"]
+        removed = report["removed"]
+        restored = report["restored"]
+        if report["has_state"]:
+            after = self._installations_from_state(report["state"]) or []
         else:
             after = self._installed_games()
         after_exes = {
@@ -1964,19 +1535,11 @@ class TranslatorLauncher(ctk.CTk):
     # --------------------------------------------------- буфер обмена
     def _clipboard_target(self, installations=None):
         """Эффективная цель защиты буфера: из настроек или первая игра."""
-        settings = _self_attr(self, "settings", None) or {}
-        target = str(settings.get("hook_clipboard_process") or "").strip()
-        if target:
-            return target
-        if installations is None:
-            installations = self._installed_games()
-        for item in installations or []:
-            if not isinstance(item, dict):
-                continue
-            exe = str(item.get("exe_name") or "").strip()
-            if exe:
-                return exe
-        return ""
+        return clipboard_target(
+            settings=_self_attr(self, "settings", None),
+            installations=installations,
+            get_installations=self._installed_games,
+        )
 
     def _update_clipboard_hint(self, installations=None):
         label = _self_attr(self, "clipboard_target_hint", None)
@@ -2347,19 +1910,7 @@ class TranslatorLauncher(ctk.CTk):
     # ------------------------------------------------------- Ollama: проверка
     def _ollama_status(self):
         """CLI + сервис Ollama. Блокирующая проверка — вызывать из потока."""
-        cli_path = shutil.which("ollama")
-        api_ok = False
-        version = ""
-        try:
-            response = requests.get(
-                f"{OLLAMA_HOST}/api/version", timeout=OLLAMA_PING_TIMEOUT
-            )
-            if response.status_code == 200:
-                api_ok = True
-                version = str((response.json() or {}).get("version") or "")
-        except Exception:
-            api_ok = False
-        return {"cli": cli_path, "api": api_ok, "version": version}
+        return check_status(host=OLLAMA_HOST, ping_timeout=OLLAMA_PING_TIMEOUT)
 
     def _check_ollama_async(self, on_done=None):
         if self._ollama_checking:
@@ -2414,32 +1965,15 @@ class TranslatorLauncher(ctk.CTk):
 
     # --------------------------------------------------- Ollama: список моделей
     def _ollama_models(self):
-        try:
-            response = requests.get(f"{OLLAMA_HOST}/api/tags", timeout=OLLAMA_MODEL_TIMEOUT)
-            if response.status_code != 200:
-                return []
-            payload = response.json() or {}
-            return [
-                str(item.get("name") or item.get("model") or "")
-                for item in (payload.get("models") or [])
-            ]
-        except Exception:
-            return []
+        return list_models(host=OLLAMA_HOST, timeout=OLLAMA_MODEL_TIMEOUT)
 
     def _ollama_installed(self, model):
         """True, если модель уже скачана. API — основной путь, CLI — запасной."""
-        for name in self._ollama_models():
-            if model_names_match(name, model):
-                return True
-        if self._ollama_state and self._ollama_state.get("api"):
-            return False
-        try:
-            result = subprocess.run(
-                ["ollama", "list"], capture_output=True, text=True, timeout=20
-            )
-            return model in (result.stdout or "")
-        except Exception:
-            return False
+        return is_model_installed(
+            model,
+            state=_self_attr(self, "_ollama_state", None),
+            models=self._ollama_models(),
+        )
 
     def _check_ollama_model_async(self, model, callback):
         def worker():
@@ -2605,96 +2139,33 @@ class TranslatorLauncher(ctk.CTk):
 
     def _download_via_api(self, model):
         """Потоковая загрузка через Ollama API: прогресс, объём, скорость, ETA."""
-        payload = {"model": model, "name": model, "stream": True}
-        tracker = DownloadTracker()
-        last_status = None
-        last_emit = 0.0
-        with requests.post(
-            f"{OLLAMA_HOST}/api/pull", json=payload, stream=True, timeout=(5, 60)
-        ) as response:
-            if response.status_code != 200:
-                body = (response.text or "")[:200]
-                raise RuntimeError(f"HTTP {response.status_code}: {body}")
-            for raw in response.iter_lines():
-                if self._download_cancel.is_set():
-                    self._ui_call(self._dl_log, "Отменено пользователем.")
-                    self._ui_call(self._finish_download, False, "Загрузка отменена.")
-                    return
-                if not raw:
-                    continue
-                try:
-                    event = json.loads(raw.decode("utf-8", "replace"))
-                except ValueError:
-                    continue
-                if event.get("error"):
-                    raise RuntimeError(str(event["error"]))
-
-                status = str(event.get("status") or "")
-                digest = str(event.get("digest") or "")
-                info = tracker.update(
-                    digest=digest,
-                    completed=event.get("completed"),
-                    total=event.get("total"),
-                )
-                if status and status != last_status:
-                    last_status = status
-                    self._ui_call(self._dl_log, status)
-
-                # Обновляем полоску не чаще 5 раз в секунду, иначе очередь
-                # UI-колбэков забивается тысячами событий Ollama.
-                now = time.monotonic()
-                if now - last_emit >= 0.2:
-                    last_emit = now
-                    self._ui_call(self._dl_tracker_update, info)
-
-        self._ui_call(self._dl_log, "Загрузка завершена.")
-        self._ui_call(self._finish_download, True, "")
+        return download_via_api(
+            model,
+            cancel=self._download_cancel,
+            on_log=lambda line: self._ui_call(self._dl_log, line),
+            on_progress=lambda info: self._ui_call(self._dl_tracker_update, info),
+            on_finish=lambda ok, message: self._ui_call(
+                self._finish_download, ok, message
+            ),
+            host=OLLAMA_HOST,
+            timeout=OLLAMA_PULL_TIMEOUT,
+        )
 
     def _download_via_cli(self, model):
         """Запасной путь: `ollama pull` без API (прогресс — по списку моделей)."""
-        executable = shutil.which("ollama")
-        if not executable:
-            self._ui_call(self._finish_download, False, "Ollama не найдена — установите её.")
-            return
-        self._ui_call(self._dl_log, "Пробую запасной путь: ollama pull (CLI)...")
-        self._ui_call(self._dl_progress_update, "Загрузка через CLI...", None, None)
-        try:
-            flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-            proc = subprocess.Popen(
-                [executable, "pull", model],
-                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                creationflags=flags,
-            )
-            self.ollama_pull_proc = proc
-            while proc.poll() is None:
-                if self._download_cancel.is_set():
-                    proc.terminate()
-                    break
-                time.sleep(3)
-                if self._ollama_installed(model):
-                    break
-            if proc.poll() is None:
-                proc.terminate()
-                try:
-                    proc.wait(timeout=5)
-                except Exception:
-                    proc.kill()
-
-            if self._download_cancel.is_set():
-                self._ui_call(self._finish_download, False, "Загрузка отменена.")
-                return
-            if self._ollama_installed(model):
-                self._ui_call(self._dl_log, "Модель появилась в списке Ollama.")
-                self._ui_call(self._finish_download, True, "")
-            else:
-                self.after(
-                    0, self._finish_download, False,
-                    "Не удалось скачать модель через CLI — проверь журнал.",
-                )
-        except Exception as exc:
-            self._ui_call(self._finish_download, False, f"Ошибка CLI-загрузки: {exc}")
-        finally:
-            self.ollama_pull_proc = None
+        return download_via_cli(
+            model,
+            cancel=self._download_cancel,
+            installed=self._ollama_installed,
+            on_log=lambda line: self._ui_call(self._dl_log, line),
+            on_progress=lambda status, completed, total: self._ui_call(
+                self._dl_progress_update, status, completed, total
+            ),
+            on_finish=lambda ok, message: self._ui_call(
+                self._finish_download, ok, message
+            ),
+            on_process=lambda proc: setattr(self, "ollama_pull_proc", proc),
+        )
 
     def _cancel_download(self):
         if not self._downloading_model:
@@ -2804,7 +2275,7 @@ class TranslatorLauncher(ctk.CTk):
 
     # ------------------------------------------------------------------ ярлык
     def _shortcut_path(self):
-        return os.path.join(desktop_dir(), "Гаджет Будущего.lnk")
+        return shortcut_path(desktop_dir)
 
     def _ensure_shortcut_async(self):
         """Создаёт ярлык при первом запуске собранного exe (если включено)."""

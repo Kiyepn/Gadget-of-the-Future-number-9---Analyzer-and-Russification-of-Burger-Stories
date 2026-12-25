@@ -6,7 +6,7 @@
 python -m unittest discover -s tests -v
 ```
 
-Ожидаемый результат: **813 тестов, OK** (было 353 в v1.6.1). Полный прогон не
+Ожидаемый результат: **916 тестов, OK** (было 353 в v1.6.1). Полный прогон не
 пишет в боевой журнал, не трогает реальный буфер обмена, экран и игры.
 
 | Набор | Что проверяет |
@@ -14,13 +14,15 @@ python -m unittest discover -s tests -v
 | `test_hook_cleaning.py` | `TextEvent`, нормализация, теги Ren'Py, фильтры (русский, UI, ссылки, код, сервисные фразы), склейка/дедупликация, настройки `hook_*` |
 | `test_hook_clipboard.py` | `ClipboardSource`: игнор старого буфера, sequence, защита по целевому процессу/активному окну/окну доверия, свои процессы, сбои ридера, `reset()` |
 | `test_hook_renpy.py` | шаблон `.rpy` (вызов setup, отсутствие Py3-only конструкций), `detect_renpy_game`, установка/удаление, резервные копии и восстановление, несколько игр, безопасность, `RenpyHookServer`: токен, hello, line, мусор, лимиты, порт 0 |
-| `test_hook_screen.py` | `ScreenRegionSource`: интервал, изменение текста, пустой кадр, сбои, `reset`; `region_select`: протяжка, мультимонитор, `parse_result`, обработчики Tk на фейковом окне |
+| `test_hook_screen.py` | `ScreenRegionSource`: интервал, изменение текста, пустой кадр, сбои, `reset`; `region_select`: протяжка, мультимонитор, `parse_result`, обработчики Tk на фейковом окне; Win32-прототипы `_configure_user32` и видимость игры под своим оверлеем |
 | `test_hook_overlay_mask.py` | исключение оверлея из захвата (`WDA_EXCLUDEFROMCAPTURE`), запасная маска карточки в снимке, список масок (лаунчер/панель задач), `Overlay.get_bounds()`, ограничение области окном игры, `game_window_visible`, передача `mask_provider`/`region_provider`/`visibility_check` из runtime |
 | `test_hook_manager.py` | опрос источников, сбои, таймауты, склейка, дубли, приоритет источников, `reset`, `flush` |
-| `test_hook_runtime.py` | сборка источников по настройкам, порядок, ошибки конфигурации, старт/стоп |
+| `test_hook_runtime.py` | сборка источников по настройкам, порядок, ошибки конфигурации, старт/стоп; источник авто-OCR остаётся активным, если окно игры на старте вне области |
 | `test_hook_integration.py` | `main.py`: hook-цикл, классический цикл, `speaker` в промпте и `translate`, `--select-region` |
 | `test_overlay.py` | окно и стили оверлея, видимость на экране, click-through; режим «поверх текста»: совпадение окна с областью в DPI- и non-DPI-процессе, автоподбор шрифта, отсутствие автоскрытия, живые переключения, fallback без области |
 | `test_launcher.py` | режимы захвата, установка/удаление хука (моки), выбор области (включая скрытие/возврат лаунчера), позиция «Поверх текста игры» и подсказки, персистентность, GUI-тесты |
+| `test_launcher_modules.py` | новые модули `brain/launcher_*`: темы, ярлыки, проверка/загрузка Ollama (API и CLI), управление Ren'Py-хуком и цель буфера, 68 тестов |
+| `test_packaging.py` | `requirements.txt` без `pystray`/`numpy`, `numpy` только в EasyOCR, состав Windows OCR, сообщение `build.ps1` про пустую `data\`, UTF-8 BOM |
 | остальные | регрессии v1.6.x: перевод, лор, провайдеры, OCR, оверлей, веб-поиск |
 
 ## Живые проверки
@@ -82,8 +84,8 @@ python -m unittest discover -s tests -v
 
 ### Сборка v1.7.0 и замороженный exe
 - `build.bat` → `BUILD_EXIT=0`: `dist\GadgetOfTheFuture\GadgetOfTheFuture.exe`,
-  `dist\GadgetOfTheFuture-v1.7.0.zip` (23.56 МБ), `.sha256`
-  `511c9178b35a592af2cec1abff3a0b200d623d24e0498d77e0787028eb0378dd`.
+  `dist\GadgetOfTheFuture-v1.7.0.zip` (23.58 МБ), `.sha256`
+  `c0918e607f5631b548218d2aee9436e94820161aa7146c4c7b2b0e7af83d5c9b`.
   `winrt` на месте, `torch`/`easyocr` отсутствуют.
 - В ZIP нет `settings.json`, `memory.json`, `characters.json`, `glossary.json`,
   `gadget.log`, `renpy_hook.json` — внутри одна папка `GadgetOfTheFuture/`:
@@ -168,7 +170,7 @@ python -m unittest discover -s tests -v
   области), `test_region_position_matches_selected_area_and_persists`
   (совпадение окна с областью, автоподбор шрифта, отсутствие автоскрытия),
   fallback без области, живое переключение `update_config`, настройки и UI
-  лаунчера. Полный прогон — **813 тестов, OK**.
+  лаунчера. Полный прогон — **916 тестов, OK**.
 - Ручной/живой прогон (debug-скрипт):
   - DPI-неосведомлённый процесс, область `[100, 200, 800, 300]` →
     окно `640x240+80+160` (Tk-координаты), `auto_hide_ms=0`, шрифт 24 px,
@@ -213,7 +215,7 @@ python -m unittest discover -s tests -v
 - короткие реплики (`Yes.`/`No.`) сравниваются только точно.
 
 Тесты: `SameUtteranceKeyTests` (4), `PipelineTests` (+5), `ScreenRegionSource`
-(+2); полный прогон — **813 тестов, OK**. Живой прогон: те же варианты, что в
+(+2); полный прогон — **916 тестов, OK**. Живой прогон: те же варианты, что в
 журнале, через `ScreenRegionSource` + `CleaningPipeline` дают один перевод;
 новая строка переводится сразу. В журнале больше нет серии одинаковых
 `[Hook] [авто-OCR области]` на одну реплику.
@@ -239,7 +241,7 @@ python -m unittest discover -s tests -v
   короткая реплика получает одинаковый ключ и дедуплицируется точно;
 - тесты: `test_short_ocr_tail_noise_is_one_line`, тесты
   `SameUtteranceKeyTests`, `test_ocr_short_line_tail_letter_is_not_emitted` (+4);
-полный прогон — **813 тестов, OK**.
+полный прогон — **916 тестов, OK**.
 - Замороженный exe, точный сценарий из журнала: `"Um, sure. I guess so." O` →
   `C` → `O` — один `[Hook:screen]`, один `Перевод:`; после смены на
   `Sure, take as many as you want.` — второй перевод. В журнале переведённый
@@ -263,7 +265,7 @@ ZIP (в архив не попадают). Состояние хука AQUA во
 Тест `test_region_font_size_follows_user_setting_live`: 14 → 30 → 40 → 18 px,
 `debug_hwnd_info()["font_size"]` совпадает с настройкой; существующий тест
 геометрии теперь ждёт ровно заданный 14 px (а не авторазмер). Полный прогон —
-**813 тестов, OK**.
+**916 тестов, OK**.
 - Живой прогон на текущей области пользователя `[619, 970, 1258, 469]`:
   `overlay_font_size` 18 → 30 → 40 дал `font_size` 18 / 30 / 40; окно осталось
   `1258x469+619+970`; скриншот при 40 px — перевод занимает область, `EN:`
@@ -283,7 +285,53 @@ LanguageBarrier-плагина/разбора `script.mpk`.
 UI уточнён: кнопка «Установить Ren'Py-хук…», подсказка в карточке
 `HOOK_SCOPE_HINT`, ошибка при выборе не-Ren'Py папки упоминает Steins;Gate и
 авто-OCR. Тест `test_hook_scope_hint_explains_renpy_only_and_auto_ocr`;
-полный прогон — **813 тестов, OK**.
+полный прогон — **916 тестов, OK**.
+
+### Исправления после код-ревью (25.12.2026)
+Полный прогон после всех изменений: **916 тестов, OK** (35.9 с; было 813).
+Добавлено 103 теста.
+
+1. **Оффлайн-пауза DuckDuckGo.** `OfflinePauseTests` (11 тестов):
+   `search_duckduckgo` с пустыми `_instant_answer`/`_html_search` не меняет
+   `_OFFLINE_UNTIL`; `fetch_character_lore` при пустом первом запросе реально
+   делает второй запрос и возвращает лор; `Timeout`/`ConnectionError` из
+   Instant Answer и HTML ставят паузу, и следующий поиск уже не ходит в сеть;
+   битый JSON (`JSONDecodeError`) паузой не считается. Прогон:
+   `tests.test_web_search tests.test_providers tests.test_lore tests.test_perf
+   tests.test_characters` — 286 тестов, OK.
+2. **Модель unknown-check.** Тесты в `test_providers.py`: при
+   `USE_MODEL_UNKNOWN_CHECK=True` и `settings={"provider":"ollama",
+   "ollama_model":"qwen2.5:7b"}` в `make_provider` уходит именно `qwen2.5:7b`;
+   пустая/отсутствующая модель → `config.MODEL_NAME`; `deepseek` → `[]`;
+   `_get_web_context` и `_build_translation_prompt` пробрасывают `settings`;
+   сквозной `translate(settings=...)`. Старый тест, ждавший
+   `config.MODEL_NAME`, обновлён.
+3. **Регистр персонажей.** `test_lore.py` (+6) и `test_characters.py` (+2):
+   `ALICE:` при сохранённой `Alice` не создаёт поток; новый `Bob`
+   анализируется; in-flight/retry сравниваются без учёта регистра, ключи
+   состояния сохраняют исходное написание; `_lore_release("ALICE")` снимает
+   `"Alice"` из in-flight.
+4. **Авто-OCR при окне вне области.** `test_screen_region_outside_game_window_stays_enabled`:
+   источник создан, `errors == []`, стартовая область — выбранная,
+   `provider()` возвращает `None`, пока окно вне области, и пересечение
+   `(100, 1400, 500, 20)` после перемещения окна — без перезапуска.
+5. **Win32.** `Win32PrototypeTests` (Windows): после `_configure_user32` и после
+   вызовов `find_own_window_rects`, `find_game_window_rects`,
+   `game_window_visible` у функций заданы `argtypes`/`restype`;
+   `GameWindowVisibilityTests`: `game_window_visible` видит игру под своим
+   оверлеем (проверка исправленного разбора HWND). Прогон hook-наборов — 152
+   теста, OK; `test_hook_overlay_mask` и `test_overlay` вместе — 43, OK.
+6. **Лаунчер.** `tests.test_launcher` — 120 тестов, OK (не изменялся);
+   `tests.test_launcher_modules` — 68 новых тестов, OK; всего 188. Живой
+   смоук замороженного exe: окно открылось с заголовком «Гаджет Будущего —
+   лаунчер v1.7.0», закрылось штатно, `exit code 0`, пустой stderr.
+   В `Analysis-00.toc` все четыре `brain.launcher_*` присутствуют.
+7. **Сборка и зависимости.** `requirements.txt` без `pystray`/`numpy`;
+   `requirements-easyocr.txt` с `numpy`; `test_packaging.py` — 5 тестов, OK.
+   `build.bat` → `BUILD_EXIT=0`, в финальном сообщении
+   `dist\GadgetOfTheFuture\data\ (пустая)`, `.gitkeep` в ZIP нет.
+   ZIP: 1153 записи, `testzip() == None`, 24 726 656 байт (23.58 МБ), SHA256
+   `c0918e607f5631b548218d2aee9436e94820161aa7146c4c7b2b0e7af83d5c9b`.
 
 ## Ручной чек-лист перед публикацией
 

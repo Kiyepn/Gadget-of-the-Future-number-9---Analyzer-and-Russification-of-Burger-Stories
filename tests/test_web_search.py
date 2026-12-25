@@ -15,6 +15,8 @@ import time
 import unittest
 from unittest import mock
 
+import requests
+
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from brain import paths as paths_mod  # noqa: E402
@@ -283,6 +285,118 @@ class WebBudgetTests(TempDataDirCase):
         search.assert_not_called()
         self.assertEqual(stats["searched"], 0)
         self.assertEqual(result, {})
+
+
+class OfflinePauseTests(TempDataDirCase):
+    """Оффлайн-пауза — только при сетевой ошибке, а не при пустом ответе.
+
+    Пустой ответ (0 результатов) — нормальный случай: fallback-запросы
+    fetch_character_lore должны продолжаться. Пауза включается только тогда,
+    когда _instant_answer/_html_search получили requests.RequestException.
+    """
+
+    def test_empty_result_does_not_set_offline_pause(self):
+        with mock.patch.object(ws, "_instant_answer", return_value="") as instant, \
+                mock.patch.object(ws, "_html_search", return_value="") as html:
+            self.assertEqual(ws.search_duckduckgo("Vaelith Dorn"), "")
+
+        instant.assert_called_once()
+        html.assert_called_once()
+        self.assertEqual(ws._OFFLINE_UNTIL, 0.0)
+
+    def test_empty_result_keeps_fetch_character_lore_fallback_alive(self):
+        snippet = '<a class="result__snippet">Vaelith is the keeper of the lighthouse.</a>'
+        with mock.patch.object(ws, "_instant_answer", return_value="") as instant, \
+                mock.patch.object(
+                    ws, "_html_search", side_effect=["", snippet]
+                ) as html:
+            lore = ws.fetch_character_lore("Vaelith")
+
+        self.assertEqual(lore, "Vaelith is the keeper of the lighthouse.")
+        self.assertEqual(ws._OFFLINE_UNTIL, 0.0)
+        # Первый запрос ничего не нашёл, но fallback-запрос всё равно ушёл в сеть.
+        self.assertEqual(instant.call_count, 2)
+        self.assertEqual(html.call_count, 2)
+
+    def test_all_fallback_queries_are_tried_after_empty_results(self):
+        with mock.patch.object(ws, "_instant_answer", return_value="") as instant, \
+                mock.patch.object(ws, "_html_search", return_value="") as html:
+            self.assertEqual(ws.fetch_character_lore("Vaelith"), "")
+
+        self.assertEqual(instant.call_count, 3)
+        self.assertEqual(html.call_count, 3)
+        self.assertEqual(ws._OFFLINE_UNTIL, 0.0)
+
+    def test_instant_answer_request_exception_sets_pause_and_stops_network(self):
+        with mock.patch.object(
+            ws.requests, "get", side_effect=requests.Timeout("timed out")
+        ) as get:
+            self.assertEqual(ws.search_duckduckgo("Vaelith Dorn"), "")
+            self.assertGreater(ws._OFFLINE_UNTIL, time.time())
+            # Пауза уже действует: следующий поиск в сеть не идёт.
+            self.assertEqual(ws.search_duckduckgo("Jia Xichun"), "")
+
+        self.assertEqual(get.call_count, 1)
+
+    def test_html_search_request_exception_sets_pause(self):
+        with mock.patch.object(ws, "_instant_answer", return_value=""), \
+                mock.patch.object(
+                    ws.requests, "get", side_effect=requests.ConnectionError("refused")
+                ) as get:
+            self.assertEqual(ws.search_duckduckgo("Vaelith Dorn"), "")
+            self.assertGreater(ws._OFFLINE_UNTIL, time.time())
+
+        self.assertEqual(get.call_count, 1)
+
+    def test_network_error_from_fetch_character_lore_stops_next_queries(self):
+        with mock.patch.object(
+            ws.requests, "get", side_effect=requests.ConnectionError("offline")
+        ) as get:
+            self.assertEqual(ws.fetch_character_lore("Vaelith"), "")
+
+        # Первый запрос упал по сети, пауза включилась — остальные не пошли.
+        self.assertEqual(get.call_count, 1)
+        self.assertGreater(ws._OFFLINE_UNTIL, time.time())
+
+    def test_helpers_propagate_request_exceptions(self):
+        with mock.patch.object(
+            ws.requests, "get", side_effect=requests.Timeout("timed out")
+        ):
+            with self.assertRaises(requests.RequestException):
+                ws._instant_answer("Vaelith")
+            with self.assertRaises(requests.RequestException):
+                ws._html_search("Vaelith")
+
+    def test_json_decode_error_is_empty_without_pause(self):
+        response = mock.Mock()
+        response.json.side_effect = requests.exceptions.JSONDecodeError(
+            "Expecting value", "", 0
+        )
+        response.text = "no snippets in this html"
+        with mock.patch.object(ws.requests, "get", return_value=response):
+            self.assertEqual(ws.search_duckduckgo("Vaelith Dorn"), "")
+        self.assertEqual(ws._OFFLINE_UNTIL, 0.0)
+
+    def test_parse_error_is_empty_without_pause(self):
+        response = mock.Mock()
+        response.json.side_effect = ValueError("Expecting value")
+        response.text = "no snippets in this html"
+        with mock.patch.object(ws.requests, "get", return_value=response):
+            self.assertEqual(ws.search_duckduckgo("Vaelith Dorn"), "")
+        self.assertEqual(ws._OFFLINE_UNTIL, 0.0)
+
+    def test_read_error_while_parsing_json_still_sets_pause(self):
+        # Сетевая ошибка при чтении тела ответа — не «битый JSON».
+        response = mock.Mock()
+        response.json.side_effect = requests.ConnectionError("connection lost")
+        with mock.patch.object(ws.requests, "get", return_value=response):
+            self.assertEqual(ws.search_duckduckgo("Vaelith Dorn"), "")
+        self.assertGreater(ws._OFFLINE_UNTIL, time.time())
+
+    def test_unexpected_error_is_empty_without_pause(self):
+        with mock.patch.object(ws.requests, "get", side_effect=RuntimeError("boom")):
+            self.assertEqual(ws.search_duckduckgo("Vaelith Dorn"), "")
+        self.assertEqual(ws._OFFLINE_UNTIL, 0.0)
 
 
 if __name__ == "__main__":

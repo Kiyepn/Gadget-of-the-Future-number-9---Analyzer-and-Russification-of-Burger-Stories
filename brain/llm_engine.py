@@ -71,19 +71,40 @@ def format_glossary_for_prompt():
         context += f"- {eng} -> {rus}\n"
     return context
 
-def _unknown_terms_from_model(text):
+def _resolve_ollama_model(settings):
+    """Модель Ollama из настроек; пустая/отсутствующая — config.MODEL_NAME."""
+    try:
+        model = str((settings or {}).get("ollama_model") or "").strip()
+    except Exception:
+        model = ""
+    return model or config.MODEL_NAME
+
+
+def _unknown_terms_from_model(text, settings=None):
     """Спрашивает модель, какие слова ей неизвестны (JSON-массив).
 
     Необязательный шаг: включается через config.USE_MODEL_UNKNOWN_CHECK.
     Таймаут короткий — это подсказка, а не то, ради чего стоит ждать кадр.
     Имеет смысл только для локальной Ollama: у DeepSeek «неизвестных слов» в
     этом смысле нет, а запрос стоит денег.
+
+    ``settings`` — настройки перевода (provider/ollama_model). Если не переданы
+    (прямой вызов), читаем settings.json; недоступные настройки и пустая
+    модель откатываются на config.MODEL_NAME.
     """
+    if settings is None:
+        try:
+            settings = load_settings()
+        except Exception:
+            # Настройки недоступны: работаем как с Ollama по умолчанию.
+            settings = {}
     try:
-        if _selected_provider_name() != "ollama":
+        if _selected_provider_name(settings) != "ollama":
             return []
     except Exception:
         return []
+
+    model = _resolve_ollama_model(settings)
 
     prompt = (
         "You are a translation engine for English visual novels. "
@@ -97,7 +118,7 @@ def _unknown_terms_from_model(text):
     timeout = float(getattr(config, "UNKNOWN_CHECK_TIMEOUT", 10) or 10)
     try:
         with make_provider(
-            "ollama", {"ollama_model": config.MODEL_NAME}, timeout=timeout
+            "ollama", {"ollama_model": model}, timeout=timeout
         ) as provider:
             raw = provider.generate(
                 prompt, max_tokens=60, temperature=0.0, timeout=timeout
@@ -116,13 +137,14 @@ def _unknown_terms_from_model(text):
     return [str(x).strip() for x in arr if str(x).strip()]
 
 
-def _get_web_context(text):
+def _get_web_context(text, settings=None):
     """Ищет в DuckDuckGo неизвестные термины и возвращает контекст.
 
     Кандидаты берутся из эвристики (заглавные в середине фразы). Модель
     спрашиваем только если это явно включено (USE_MODEL_UNKNOWN_CHECK) И
     эвристика уже нашла кандидатов — иначе мы платили бы 10–30 с за пустой
-    ответ на каждой реплике.
+    ответ на каждой реплике. ``settings`` прокидываются в проверку модели,
+    чтобы она шла выбранной в настройках ollama_model.
     """
     if not config.ENABLE_WEB_SEARCH:
         return ""
@@ -134,7 +156,7 @@ def _get_web_context(text):
     if config.USE_MODEL_UNKNOWN_CHECK:
         # Флаг включают ради жаргона в нижнем регистре — эвристика такое не
         # найдёт, поэтому при включённом флаге модель спрашиваем всегда.
-        terms += _unknown_terms_from_model(text)
+        terms += _unknown_terms_from_model(text, settings=settings)
 
     # Дедипликация с сохранением порядка
     seen = set()
@@ -231,12 +253,15 @@ def _format_speaker_card(name, card):
     return "\n".join(lines)
 
 
-def _build_translation_prompt(text, speaker=None):
+def _build_translation_prompt(text, speaker=None, settings=None):
     """Собирает системную и пользовательскую части промпта перевода.
 
     ``speaker`` — имя говорящего, если источник текста знает его точно
     (Ren'Py-хук присылает имя отдельным полем). Для OCR/буфера имя по-прежнему
     определяется по префиксу «Имя:» в самой строке.
+
+    ``settings`` — настройки перевода: из них берётся модель для проверки
+    неизвестных слов (см. _get_web_context).
     """
     # Карточки читаем один раз на кадр: их используют и блок говорящего, и лор.
     characters = load_characters()
@@ -244,7 +269,7 @@ def _build_translation_prompt(text, speaker=None):
     context = format_memory_for_prompt()
     lore = format_characters_for_prompt(characters)
     glossary = format_glossary_for_prompt()
-    web_context = _get_web_context(text)
+    web_context = _get_web_context(text, settings=settings)
 
     speaker = str(speaker or "").strip() or speaker_from_text(text)
     card = (
@@ -407,7 +432,9 @@ def translate(text, provider=None, settings=None, system_prompt=None, speaker=No
             return f"[Ошибка: {exc}]"
 
     try:
-        system, user = _build_translation_prompt(text, speaker=speaker)
+        system, user = _build_translation_prompt(
+            text, speaker=speaker, settings=settings
+        )
         if system_prompt:
             system = system_prompt
 
@@ -524,16 +551,43 @@ def _migrate_legacy_config(path=None):
     return True
 
 
+def _lore_fold(name):
+    """Имя персонажа для сравнения без учёта регистра (OCR: «ALICE»/«Alice»)."""
+    return str(name or "").strip().casefold()
+
+
+def _lore_matching_key(name, keys):
+    """Первый ключ из ``keys``, совпавший с ``name`` без учёта регистра."""
+    folded = _lore_fold(name)
+    for key in keys:
+        if _lore_fold(key) == folded:
+            return key
+    return None
+
+
 def _lore_should_skip(name):
-    """True, если персонажа уже анализируют или анализировали только что."""
+    """True, если персонажа уже анализируют или анализировали только что.
+
+    Сравнение регистронезависимое: OCR может отдать «ALICE: ...», хотя в
+    characters.json сохранён «Alice».
+    """
+    folded = _lore_fold(name)
     now = time.monotonic()
     with _LORE_LOCK:
-        if name in _LORE_INFLIGHT:
+        if any(_lore_fold(key) == folded for key in _LORE_INFLIGHT):
             log.debug("[Лор] «%s» уже анализируется — новый запрос не нужен.", name)
             return True
-        last = _LORE_LAST_ATTEMPT.get(name)
-        retry_seconds = _LORE_RETRY_OVERRIDE.get(name, _LORE_RETRY_SECONDS)
-        if last is not None and (now - last) < retry_seconds:
+        last_key = _lore_matching_key(name, _LORE_LAST_ATTEMPT)
+        if last_key is None:
+            return False
+        last = _LORE_LAST_ATTEMPT[last_key]
+        retry_key = _lore_matching_key(name, _LORE_RETRY_OVERRIDE)
+        retry_seconds = (
+            _LORE_RETRY_OVERRIDE[retry_key]
+            if retry_key is not None
+            else _LORE_RETRY_SECONDS
+        )
+        if (now - last) < retry_seconds:
             log.debug(
                 "[Лор] «%s» проверяли %.0f с назад — повторю позже.",
                 name,
@@ -545,17 +599,23 @@ def _lore_should_skip(name):
 
 def _lore_mark_inflight(name):
     with _LORE_LOCK:
-        _LORE_INFLIGHT.add(name)
+        if _lore_matching_key(name, _LORE_INFLIGHT) is None:
+            _LORE_INFLIGHT.add(name)
 
 
 def _lore_release(name, retry_seconds=None):
+    folded = _lore_fold(name)
     with _LORE_LOCK:
-        _LORE_INFLIGHT.discard(name)
-        _LORE_LAST_ATTEMPT[name] = time.monotonic()
-        if retry_seconds is None:
-            _LORE_RETRY_OVERRIDE.pop(name, None)
-        else:
-            _LORE_RETRY_OVERRIDE[name] = float(retry_seconds)
+        for key in [key for key in _LORE_INFLIGHT if _lore_fold(key) == folded]:
+            _LORE_INFLIGHT.discard(key)
+        # Сохраняем исходное написание ключа, если запись уже была (тесты и
+        # старые данные читают _LORE_LAST_ATTEMPT["Alice"]), иначе — как дали.
+        last_key = _lore_matching_key(name, _LORE_LAST_ATTEMPT) or name
+        _LORE_LAST_ATTEMPT[last_key] = time.monotonic()
+        for key in [key for key in _LORE_RETRY_OVERRIDE if _lore_fold(key) == folded]:
+            _LORE_RETRY_OVERRIDE.pop(key, None)
+        if retry_seconds is not None:
+            _LORE_RETRY_OVERRIDE[last_key] = float(retry_seconds)
 
 
 def _ollama_base_url():
@@ -937,6 +997,14 @@ def background_analyze(name, text, model_config=None):
         _lore_release(name, retry_after)
 
 
+def _character_is_known(name, characters):
+    """True, если персонаж уже сохранён (сравнение без учёта регистра)."""
+    folded = _lore_fold(name)
+    if not folded:
+        return False
+    return any(_lore_fold(known) == folded for known in (characters or {}))
+
+
 def analyze_character(text, settings=None):
     """Ищет имена только с двоеточием или четко определяет внутренний голос."""
     name = speaker_from_text(text)
@@ -944,8 +1012,9 @@ def analyze_character(text, settings=None):
         return
 
     chars = load_characters()
-    # Если мы еще не знаем этого персонажа, запускаем анализ.
-    if name in chars:
+    # Если мы еще не знаем этого персонажа, запускаем анализ. get_character_card
+    # ищет без учёта регистра, поэтому и здесь «ALICE» = «Alice».
+    if _character_is_known(name, chars):
         return
 
     # Не анализируем повторно: имя уже в работе или проверяли недавно.

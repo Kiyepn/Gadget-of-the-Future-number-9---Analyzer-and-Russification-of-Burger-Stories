@@ -215,7 +215,13 @@ def _clean(text):
 
 
 def _instant_answer(query, timeout=8):
-    """Бесплатный DuckDuckGo Instant Answer API (без ключа)."""
+    """Бесплатный DuckDuckGo Instant Answer API (без ключа).
+
+    Сетевые ошибки и таймауты (``requests.RequestException``) пробрасываются
+    наверх: только по ним search_duckduckgo включает оффлайн-паузу. Ошибки
+    разбора ответа (битый JSON, неожиданная структура) — пустой результат:
+    сеть при этом работала, пауза не нужна.
+    """
     try:
         resp = requests.get(
             'https://api.duckduckgo.com/',
@@ -223,7 +229,21 @@ def _instant_answer(query, timeout=8):
             headers=_HEADERS,
             timeout=timeout,
         )
+    except requests.RequestException:
+        raise
+    except Exception:
+        return ''
+    try:
         data = resp.json()
+    except ValueError:
+        # requests.exceptions.JSONDecodeError — подкласс и ValueError, и
+        # RequestException; битый JSON — это не сетевая ошибка.
+        return ''
+    except requests.RequestException:
+        raise
+    except Exception:
+        return ''
+    try:
         parts = []
         if data.get('AbstractText'):
             parts.append(data['AbstractText'])
@@ -240,7 +260,11 @@ def _instant_answer(query, timeout=8):
 
 
 def _html_search(query, timeout=8):
-    """Парсинг HTML-выдачи DuckDuckGo без BeautifulSoup (только requests + regex)."""
+    """Парсинг HTML-выдачи DuckDuckGo без BeautifulSoup (только requests + regex).
+
+    Как и _instant_answer, сетевые ошибки (``requests.RequestException``)
+    пробрасывает наверх — по ним search_duckduckgo ставит оффлайн-паузу.
+    """
     try:
         resp = requests.get(
             'https://html.duckduckgo.com/html/',
@@ -248,7 +272,18 @@ def _html_search(query, timeout=8):
             headers=_HEADERS,
             timeout=timeout,
         )
-        snippets = re.findall(r'class="result__snippet"[^>]*>(.*?)</a>', resp.text, re.S)
+    except requests.RequestException:
+        raise
+    except Exception:
+        return ''
+    try:
+        body = resp.text
+    except requests.RequestException:
+        raise
+    except Exception:
+        return ''
+    try:
+        snippets = re.findall(r'class="result__snippet"[^>]*>(.*?)</a>', body, re.S)
         parts = [_clean(s) for s in snippets[:3]]
         return ' '.join(p for p in parts if p)
     except Exception:
@@ -279,17 +314,35 @@ def search_duckduckgo(query, timeout=8, deadline=None):
     if left <= 0.05:
         return ''
 
-    combined = _instant_answer(query, timeout=min(timeout, left))
-    if len(combined) < 40:
+    network_error = False
+    try:
+        combined = _instant_answer(query, timeout=min(timeout, left))
+    except requests.RequestException:
+        # Сеть/таймаут: ставим паузу и не тратим бюджет на второй запрос.
+        network_error = True
+        combined = ''
+    except Exception:
+        # Любая другая ошибка — просто пустой результат, без оффлайн-паузы.
+        combined = ''
+
+    if not network_error and len(combined) < 40:
         left = _left()
         if left > 0.05:
-            fallback = _html_search(query, timeout=min(timeout, left))
+            try:
+                fallback = _html_search(query, timeout=min(timeout, left))
+            except requests.RequestException:
+                network_error = True
+                fallback = ''
+            except Exception:
+                fallback = ''
             combined = _clean((combined + ' ' + fallback).strip())
         else:
             # Бюджет кадра исчерпан — второй запрос не стартуем.
             combined = _clean(combined)
 
-    if not combined:
+    if network_error:
+        # Пауза только при реальной сетевой ошибке. Пустой ответ без исключения
+        # (0 результатов) не должен глушить fallback-запросы fetch_character_lore.
         _OFFLINE_UNTIL = time.time() + _OFFLINE_PAUSE
     return combined[:600]
 
@@ -500,4 +553,3 @@ def format_context(term_context):
     for term, ctx in term_context.items():
         lines.append(f'- {term}: {ctx}')
     return '\n'.join(lines)
-

@@ -201,7 +201,7 @@ class RuntimeBuildTests(unittest.TestCase):
             runtime.manager.sources[0].region, (98, 966, 2001, 385)
         )
 
-    def test_screen_region_outside_game_window_is_disabled(self):
+    def test_screen_region_outside_game_window_stays_enabled(self):
         state = {
             "token": "secret",
             "port": 5000,
@@ -212,12 +212,25 @@ class RuntimeBuildTests(unittest.TestCase):
             "hook_screen_region": [100, 1400, 500, 30],
             "hook_renpy_enabled": False,
         }
+        windows = {"rect": (0, 0, 2560, 1351)}
         runtime = self._build(
             settings, state=state,
-            window_rects_finder=lambda exes: [(0, 0, 2560, 1351)],
+            window_rects_finder=lambda exes: [windows["rect"]],
         )
-        self.assertEqual(runtime.manager.sources, [])
-        self.assertTrue(any("не пересекается" in err for err in runtime.errors))
+        # Окно игры найдено, но область вне него: источник не выключается и не
+        # попадает в ошибки — OCR сам подхватит окно, когда оно переедет.
+        self.assertEqual(len(runtime.manager.sources), 1)
+        self.assertEqual(runtime.errors, [])
+        screen = runtime.manager.sources[0]
+        self.assertEqual(screen.region, (100, 1400, 500, 30))
+        provider = screen.region_provider
+        self.assertIsNotNone(provider)
+        self.assertIsNotNone(screen.visibility_check)
+        # Пока окно вне области — provider возвращает None: кадры пропускаются.
+        self.assertIsNone(provider())
+        # Окно переехало/растянулось на область — provider отдаёт пересечение.
+        windows["rect"] = (0, 0, 2560, 1420)
+        self.assertEqual(provider(), (100, 1400, 500, 20))
 
     def test_screen_region_not_clipped_when_game_not_found(self):
         state = {

@@ -407,7 +407,7 @@ if ($zipMb -lt $SizeLimitMb) {
 Write-Host ""
 Write-Host " Рядом с exe уже лежат:" -ForegroundColor Gray
 Write-Host "   dist\$AppName\config.py"
-Write-Host "   dist\$AppName\data\  (пустая, только .gitkeep)"
+Write-Host "   dist\$AppName\data\  (пустая)"
 Write-Host ""
 Write-Host " ВАЖНО: для OCR нужен языковой пакет Windows (en-US)." -ForegroundColor Gray
 Write-Host " Проверка: Параметры -> Время и язык -> Язык -> Добавить язык."

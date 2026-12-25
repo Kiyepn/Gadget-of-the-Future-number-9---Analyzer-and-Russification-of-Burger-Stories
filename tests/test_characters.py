@@ -557,5 +557,55 @@ class BackgroundAnalyzeCardTests(TempDataDirCase):
         self.assertEqual(saved, {"Alice": "С вики."})
 
 
+class CaseInsensitiveAnalyzeTests(TempDataDirCase):
+    """Сохранённый «Alice» не должен анализироваться заново по «ALICE: ...»."""
+
+    def setUp(self):
+        super().setUp()
+        self._lore_state = (
+            set(llm._LORE_INFLIGHT),
+            dict(llm._LORE_LAST_ATTEMPT),
+            dict(llm._LORE_RETRY_OVERRIDE),
+        )
+        with llm._LORE_LOCK:
+            llm._LORE_INFLIGHT.clear()
+            llm._LORE_LAST_ATTEMPT.clear()
+            llm._LORE_RETRY_OVERRIDE.clear()
+
+    def tearDown(self):
+        with llm._LORE_LOCK:
+            inflight, attempts, overrides = self._lore_state
+            llm._LORE_INFLIGHT.clear()
+            llm._LORE_INFLIGHT.update(inflight)
+            llm._LORE_LAST_ATTEMPT.clear()
+            llm._LORE_LAST_ATTEMPT.update(attempts)
+            llm._LORE_RETRY_OVERRIDE.clear()
+            llm._LORE_RETRY_OVERRIDE.update(overrides)
+        super().tearDown()
+
+    def test_saved_alice_with_other_case_does_not_start_analysis(self):
+        save_character("Alice", card=ALICE_CARD)
+        settings = {"provider": "ollama", "ollama_model": "qwen2.5:3b"}
+        with mock.patch.object(llm.threading, "Thread") as thread:
+            llm.analyze_character("ALICE: The lighthouse is cold.", settings)
+        thread.assert_not_called()
+
+    def test_new_character_is_analyzed(self):
+        save_character("Alice", card=ALICE_CARD)
+        started = []
+        settings = {"provider": "ollama", "ollama_model": "qwen2.5:3b"}
+
+        class FakeThread:
+            def __init__(self, target=None, args=(), daemon=None, **kwargs):
+                self.args = args
+
+            def start(self):
+                started.append(self.args[0])
+
+        with mock.patch.object(llm.threading, "Thread", FakeThread):
+            llm.analyze_character("Bob: Report, please.", settings)
+        self.assertEqual(started, ["Bob"])
+
+
 if __name__ == "__main__":
     unittest.main()

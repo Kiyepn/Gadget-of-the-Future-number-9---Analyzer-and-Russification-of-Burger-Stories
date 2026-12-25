@@ -80,11 +80,12 @@
   выглядит как `Имя: реплика`, в логе — `[Hook:renpy] Текст: ...`.
 - **`--select-region <json>`** в `main.py` (нужен лаунчеру и замороженному exe;
   добавлен в делегируемые флаги `gui_launcher.py`).
-- **Тесты:** 353 → 813. Новые наборы: `test_hook_cleaning.py`,
+- **Тесты:** 353 → 916. Новые наборы: `test_hook_cleaning.py`,
   `test_hook_manager.py`, `test_hook_runtime.py`, `test_hook_clipboard.py`,
   `test_hook_screen.py`, `test_hook_renpy.py`, `test_hook_overlay_mask.py`,
-  `test_hook_integration.py`,
-плюс 119 тестов лаунчера. Живые проверки: Ren'Py 7.3.5 и 8.5.2 (синтетические
+  `test_hook_integration.py`, `test_launcher_modules.py`, `test_packaging.py`,
+  плюс 120 тестов `test_launcher.py` и 68 тестов вынесенных модулей лаунчера.
+  Живые проверки: Ren'Py 7.3.5 и 8.5.2 (синтетические
   проекты), AQUA 8.5.2 (настоящая игра: получены hello и реплика).
 
 ### Исправлено после первого прогона (до публикации)
@@ -147,6 +148,51 @@
   движков нужен авто-OCR области. Ошибка при выборе не-Ren'Py папки теперь тоже
   объясняет это и предлагает авто-OCR. Добавлен тест подсказки.
 
+### Исправлено после код-ревью (до публикации)
+- **Пустая выдача DuckDuckGo включала 60-секундную оффлайн-паузу.** В
+  `search_duckduckgo` `_OFFLINE_UNTIL` ставился при любом пустом результате, из-за
+  чего второй и третий fallback-запросы `fetch_character_lore` (fandom, visual
+  novel character) мгновенно возвращали `''`, а веб-поиск терминов замолкал.
+  Теперь пауза включается только при реальном `requests.RequestException`
+  (таймаут/обрыв); пустая выдача и ошибки разбора JSON паузу не ставят, а
+  `fetch_character_lore` продолжает fallback-запросы. Добавлено 11 тестов
+  (`OfflinePauseTests`).
+- **Проверка неизвестных слов моделью игнорировала выбранную модель.**
+  `_unknown_terms_from_model` при `USE_MODEL_UNKNOWN_CHECK = True` всегда шла на
+  `config.MODEL_NAME` (`translategemma:4b`), даже если в лаунчере выбрана
+  `qwen2.5:3b` или `translategemma:12b`. Теперь модель берётся из
+  `settings["ollama_model"]`, `settings` прокидываются из `translate` через
+  `_build_translation_prompt` и `_get_web_context`; при отсутствии настройки —
+  fallback на `config.MODEL_NAME`. Добавлены тесты выбранной модели, fallback и
+  сквозного проброса.
+- **Регистрозависимая проверка уже известных персонажей.** `analyze_character`
+  проверял `if name in chars`, хотя `get_character_card` ищет через `casefold()`:
+  OCR-строка `ALICE:` при сохранённой `Alice` запускала лишний фоновый анализ.
+  Теперь известные персонажи, in-flight и retry-проверки сравниваются без учёта
+  регистра; ключи состояния сохраняют исходное написание. Добавлено 8 тестов.
+- **Авто-OCR не создавался, если окно игры на старте вне области.** При
+  `clipped is None` `build_hook_manager` добавлял ошибку и не создавал
+  `ScreenRegionSource`, хотя динамический `region_provider` умеет подхватить
+  перемещённое окно. Теперь источник создаётся с выбранной стартовой областью:
+  кадры пропускаются, пока окно не пересечётся с областью, и OCR возобновляется
+  без перезапуска. Обновлён тест `test_screen_region_outside_game_window_stays_enabled`.
+- **Не заданы Win32-прототипы в `screen.py`.** Для `WindowFromPoint`,
+  `GetWindowThreadProcessId`, `IsWindowVisible`, `GetWindowRect`, `IsIconic`,
+  `GetAncestor`, `GetWindow`, `GetWindowTextLengthW/GetWindowTextW/GetClassNameW`,
+  `EnumWindows` добавлены явные `argtypes`/`restype` (64-bit safe) в общем
+  `_configure_user32`; они вызываются в `find_own_window_rects`,
+  `find_game_window_rects` и `game_window_visible`. Попутно исправлено обращение
+  к `GetWindow` в `_top_exe_at` (HWND как `int`, а не `.value`), из-за которого
+  пропуск собственного оверлея ломался. Добавлено 3 теста Win32.
+- **Техдолг лаунчера и сборки.** Из `gui_launcher.py` (3194 → 2665 строк) вынесены
+  `brain/launcher_theme.py`, `brain/launcher_shortcuts.py`,
+  `brain/launcher_ollama.py`, `brain/launcher_hooks.py`; публичные имена
+  реэкспортированы, поведение и 120 существующих тестов сохранены, добавлено 68
+  тестов новых модулей. Из `requirements.txt` убраны неиспользуемый `pystray` и
+  `numpy` (он остался только в `requirements-easyocr.txt`). Финальное сообщение
+  `build.ps1` больше не обещает `.gitkeep` в `dist\...\data\` — папка пустая.
+  Добавлено 5 тестов согласованности упаковки.
+
 ### Изменено
 - `main.py`: цикл захвата разделён на классический и hook-режим; общие функции
   `_translate_and_show()`, `_process_image_capture()`, `_process_hook_event()`;
@@ -158,10 +204,12 @@
 - `gui_launcher.py`: карточка «Захват текста», установка/удаление Ren'Py-хука,
   выбор области, подсказки, обновлённый статус запуска; `_DELEGATED_FLAGS`
   пополнен `--select-region`; в «Оформлении» — позиция «Поверх текста игры (по
-  области)» с подсказкой и предупреждением, если область не выбрана.
+  области)» с подсказкой и предупреждением, если область не выбрана. Темы,
+  ярлыки, Ollama и управление хуком вынесены в `brain/launcher_*.py`.
 - `build.ps1`: версия v1.7.0 и `--collect-submodules brain.hooks` (часть
   hook-модулей импортируется лениво); `build.bat`, `requirements.txt`,
   `packaging/README-USER.txt`, `README.md`, `brain/version.py` — v1.7.0.
+  `requirements.txt` без `pystray`/`numpy`; финальное сообщение о пустой `data\`.
 - `README.md` и `packaging/README-USER.txt`: описаны режимы, установка хука,
   буфер, авто-OCR, резервные копии и ограничения.
 
