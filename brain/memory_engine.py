@@ -329,7 +329,13 @@ def format_characters_for_prompt(characters=None):
     chars = characters if characters is not None else load_characters()
     if not chars:
         return ""
-    context = "Character Lore (use this to match their tone):\n"
+    lines = []
     for name, card in chars.items():
-        context += format_character_line(name, card)
-    return context
+        # «Я» — внутренний голос/рассказчик, а не персонаж с карточкой: его
+        # местоимения и род не должны попадать в лор и путать модель.
+        if str(name or "").strip().casefold() == "я":
+            continue
+        lines.append(format_character_line(name, card))
+    if not lines:
+        return ""
+    return "Character Lore (use this to match their tone):\n" + "".join(lines)

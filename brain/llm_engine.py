@@ -20,6 +20,8 @@ from brain.memory_engine import (
 )
 from brain import web_search
 from brain.settings import load_settings
+from brain.text_utils import strip_outer_quotes
+from brain.translation_result import TranslationError
 from brain.providers import (
     DEEPSEEK_BASE_URL,
     PROVIDERS,
@@ -253,7 +255,35 @@ def _format_speaker_card(name, card):
     return "\n".join(lines)
 
 
-def _build_translation_prompt(text, speaker=None, settings=None, kind="dialogue"):
+def _system_prompt_for_mode(prompt_mode="ocr"):
+    """Системный промпт под источник: OCR или точный текст хука/буфера.
+
+    ``config.SYSTEM_PROMPT`` написан под OCR и велит «чинить битые слова».
+    Для точного текста Ren'Py/Textractor/clipboard это вредно: модель может
+    додумывать несуществующие ошибки. Для ``prompt_mode="exact"`` убираем
+    OCR-инструкцию и добавляем явное указание переводить текст как есть.
+    """
+    prompt = str(getattr(config, "SYSTEM_PROMPT", "") or "").strip()
+    mode = str(prompt_mode or "ocr").strip().lower()
+    if mode != "exact":
+        return prompt
+    lines = [
+        line for line in prompt.splitlines()
+        if not re.match(r"^\s*\d+\.\s*INPUT ANALYSIS\b", line)
+    ]
+    exact = "\n".join(lines).strip()
+    note = (
+        "EXACT INPUT: The text comes from a game hook or clipboard as exact "
+        "game text, not from screen recognition. Do not guess, reconstruct or "
+        "'fix' words; translate the given text as written. Keep names and "
+        "punctuation."
+    )
+    return (exact + "\n\n" + note) if exact else note
+
+
+def _build_translation_prompt(
+    text, speaker=None, settings=None, kind="dialogue", prompt_mode="ocr"
+):
     """Собирает системную и пользовательскую части промпта перевода.
 
     ``speaker`` — имя говорящего, если источник текста знает его точно
@@ -263,6 +293,8 @@ def _build_translation_prompt(text, speaker=None, settings=None, kind="dialogue"
     ``settings`` — настройки перевода: из них берётся модель для проверки
     неизвестных слов (см. _get_web_context). ``kind="choice"`` добавляет
     инструкцию переводить пункты меню построчно, сохраняя разбивку.
+    ``prompt_mode`` — ``"ocr"`` (по умолчанию, можно чинить битые OCR-слова)
+    или ``"exact"`` (точный текст хука/буфера: переводить как есть).
     """
     # Карточки читаем один раз на кадр: их используют и блок говорящего, и лор.
     characters = load_characters()
@@ -281,6 +313,11 @@ def _build_translation_prompt(text, speaker=None, settings=None, kind="dialogue"
     speaker_block = _format_speaker_card(speaker, card)
 
     kind = str(kind or "dialogue").strip().lower()
+    mode = "exact" if kind == "choice" else str(
+        prompt_mode or "ocr"
+    ).strip().lower()
+    if mode not in ("ocr", "exact"):
+        mode = "ocr"
     choice_note = ""
     if kind == "choice":
         choice_note = (
@@ -288,7 +325,7 @@ def _build_translation_prompt(text, speaker=None, settings=None, kind="dialogue"
             "options, one per line. Translate every option naturally and keep "
             "the same line breaks; do not merge or reorder options.\n\n"
         )
-    system = f"{config.SYSTEM_PROMPT}\n\n{ANTI_HALLUCINATION_RULES}"
+    system = f"{_system_prompt_for_mode(mode)}\n\n{ANTI_HALLUCINATION_RULES}"
     user = (
         f"{speaker_block}\n\n"
         f"{glossary}\n\n"
@@ -412,7 +449,7 @@ def _wait_for_idle(poll=0.05, max_wait=None):
 
 def translate(
     text, provider=None, settings=None, system_prompt=None, speaker=None,
-    kind="dialogue",
+    kind="dialogue", prompt_mode="ocr",
 ):
     """Единая точка входа перевода — для Ollama, DeepSeek и любого нового провайдера.
 
@@ -426,11 +463,13 @@ def translate(
 
     ``kind="choice"`` — пункты меню: они переводятся и показываются, но не
     пишутся в память диалога (и main не запускает по ним лор).
+
+    ``prompt_mode="exact"`` — для точного текста Ren'Py-хука, TextractorCLI и
+    буфера: из системного промпта убирается OCR-инструкция «чинить битые
+    слова». Для OCR/скриншотов остаётся ``"ocr"`` (по умолчанию).
     """
     kind = str(kind or "dialogue").strip().lower()
     enqueued_at = time.perf_counter()
-    # Кадр пришёл: фоновый лор не должен занимать модель, пока идёт перевод.
-    _begin_translation()
 
     owns_provider = provider is None
     if provider is None:
@@ -446,11 +485,18 @@ def translate(
             provider = make_provider(_selected_provider_name(settings), settings)
         except (PermissionError, ValueError) as exc:
             log.error("[Перевод] Не удалось создать провайдера: %s", exc)
-            return f"[Ошибка: {exc}]"
+            return TranslationError(f"[Ошибка: {exc}]")
 
+    # Кадр пришёл: фоновый лор не должен занимать модель, пока идёт перевод.
+    # Начинаем счётчик только после успешного создания провайдера и строго
+    # внутри try/finally: иначе ранний return при ошибке make_provider()
+    # оставлял бы _INFLIGHT_TRANSLATIONS > 0 навсегда, и лор ждал бы
+    # LORE_IDLE_MAX_WAIT (60 с) перед каждым анализом.
+    _begin_translation()
     try:
         system, user = _build_translation_prompt(
-            text, speaker=speaker, settings=settings, kind=kind
+            text, speaker=speaker, settings=settings, kind=kind,
+            prompt_mode=prompt_mode,
         )
         if system_prompt:
             system = system_prompt
@@ -466,24 +512,25 @@ def translate(
             )
         except RateLimitError:
             # Ровно то же сообщение, что было в 1.5.2.
-            return (
+            return TranslationError(
                 f"[Ошибка {label}: превышен лимит запросов (429). "
                 "Подожди немного и повтори.]"
             )
         except PermissionError as exc:
             log.error("[Ошибка %s] %s", label, exc)
-            return f"[Ошибка {label}: {exc}]"
+            return TranslationError(f"[Ошибка {label}: {exc}]")
         except requests.Timeout:
-            return f"[Ошибка: {label} не отвечает]"
+            return TranslationError(f"[Ошибка: {label} не отвечает]")
         except ProviderError as exc:
             log.error("[Ошибка %s] %s", label, exc)
-            return f"[Ошибка {label}: {exc}]"
+            return TranslationError(f"[Ошибка {label}: {exc}]")
         except Exception as exc:
             log.error("[Ошибка %s] %s", label, exc)
-            return f"[Ошибка {label}: {exc}]"
+            return TranslationError(f"[Ошибка {label}: {exc}]")
 
+        result = strip_outer_quotes(result)
         if not result or result.lower() == "none":
-            return "[Модель не смогла перевести]"
+            return TranslationError("[Модель не смогла перевести]")
 
         if kind != "choice":
             save_memory(text, result)

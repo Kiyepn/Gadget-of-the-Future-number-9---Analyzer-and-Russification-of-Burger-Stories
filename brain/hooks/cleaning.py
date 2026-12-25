@@ -31,6 +31,7 @@ from .base import (
     TextEvent,
     normalize_kind,
 )
+from ..text_utils import strip_outer_quotes
 
 #: Причины, по которым событие не попало в перевод (для журнала и тестов).
 REASON_EMPTY = "empty"
@@ -418,6 +419,17 @@ def clean_event(event, config=None):
         # Мигающий индикатор «далее» OCR читает как O/C/U после кавычки:
         # "Um, sure. I guess so." O / C / O. Это не часть реплики.
         text = strip_ocr_tail_noise(text)
+
+    # Внешние кавычки: OCR/Textractor/буфер часто отдают реплику как
+    # «"Hello"» или «「こんにちは」», а модель — перевод в кавычках. Снимаем
+    # только парную обёртку всего текста; для выбора — построчно, чтобы
+    # кавычки разных пунктов не считались одной парой.
+    if is_choice:
+        text = "\n".join(
+            strip_outer_quotes(line) for line in text.split("\n")
+        ).strip()
+    else:
+        text = strip_outer_quotes(text)
 
     if not text:
         return None, REASON_EMPTY

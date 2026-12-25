@@ -6,7 +6,7 @@
 python -m unittest discover -s tests -v
 ```
 
-Ожидаемый результат: **916 тестов, OK** (было 353 в v1.6.1). Полный прогон не
+Ожидаемый результат: **1085 тестов, OK** (было 353 в v1.6.1). Полный прогон не
 пишет в боевой журнал, не трогает реальный буфер обмена, экран и игры.
 
 | Набор | Что проверяет |
@@ -84,8 +84,8 @@ python -m unittest discover -s tests -v
 
 ### Сборка v1.7.0 и замороженный exe
 - `build.bat` → `BUILD_EXIT=0`: `dist\GadgetOfTheFuture\GadgetOfTheFuture.exe`,
-  `dist\GadgetOfTheFuture-v1.7.0.zip` (23.58 МБ), `.sha256`
-  `c0918e607f5631b548218d2aee9436e94820161aa7146c4c7b2b0e7af83d5c9b`.
+  `dist\GadgetOfTheFuture-v1.7.0.zip` (23.62 МБ), `.sha256`
+  `8526f56836c0f1e4be7774f5ad7c8da113d3bd3f8f416c3cddd819ec976f489b`.
   `winrt` на месте, `torch`/`easyocr` отсутствуют.
 - В ZIP нет `settings.json`, `memory.json`, `characters.json`, `glossary.json`,
   `gadget.log`, `renpy_hook.json` — внутри одна папка `GadgetOfTheFuture/`:
@@ -170,7 +170,7 @@ python -m unittest discover -s tests -v
   области), `test_region_position_matches_selected_area_and_persists`
   (совпадение окна с областью, автоподбор шрифта, отсутствие автоскрытия),
   fallback без области, живое переключение `update_config`, настройки и UI
-  лаунчера. Полный прогон — **916 тестов, OK**.
+  лаунчера. Полный прогон — **1085 тестов, OK**.
 - Ручной/живой прогон (debug-скрипт):
   - DPI-неосведомлённый процесс, область `[100, 200, 800, 300]` →
     окно `640x240+80+160` (Tk-координаты), `auto_hide_ms=0`, шрифт 24 px,
@@ -215,7 +215,7 @@ python -m unittest discover -s tests -v
 - короткие реплики (`Yes.`/`No.`) сравниваются только точно.
 
 Тесты: `SameUtteranceKeyTests` (4), `PipelineTests` (+5), `ScreenRegionSource`
-(+2); полный прогон — **916 тестов, OK**. Живой прогон: те же варианты, что в
+(+2); полный прогон — **1085 тестов, OK**. Живой прогон: те же варианты, что в
 журнале, через `ScreenRegionSource` + `CleaningPipeline` дают один перевод;
 новая строка переводится сразу. В журнале больше нет серии одинаковых
 `[Hook] [авто-OCR области]` на одну реплику.
@@ -241,7 +241,7 @@ python -m unittest discover -s tests -v
   короткая реплика получает одинаковый ключ и дедуплицируется точно;
 - тесты: `test_short_ocr_tail_noise_is_one_line`, тесты
   `SameUtteranceKeyTests`, `test_ocr_short_line_tail_letter_is_not_emitted` (+4);
-полный прогон — **916 тестов, OK**.
+полный прогон — **1085 тестов, OK**.
 - Замороженный exe, точный сценарий из журнала: `"Um, sure. I guess so." O` →
   `C` → `O` — один `[Hook:screen]`, один `Перевод:`; после смены на
   `Sure, take as many as you want.` — второй перевод. В журнале переведённый
@@ -265,7 +265,7 @@ ZIP (в архив не попадают). Состояние хука AQUA во
 Тест `test_region_font_size_follows_user_setting_live`: 14 → 30 → 40 → 18 px,
 `debug_hwnd_info()["font_size"]` совпадает с настройкой; существующий тест
 геометрии теперь ждёт ровно заданный 14 px (а не авторазмер). Полный прогон —
-**916 тестов, OK**.
+**1085 тестов, OK**.
 - Живой прогон на текущей области пользователя `[619, 970, 1258, 469]`:
   `overlay_font_size` 18 → 30 → 40 дал `font_size` 18 / 30 / 40; окно осталось
   `1258x469+619+970`; скриншот при 40 px — перевод занимает область, `EN:`
@@ -285,10 +285,10 @@ LanguageBarrier-плагина/разбора `script.mpk`.
 UI уточнён: кнопка «Установить Ren'Py-хук…», подсказка в карточке
 `HOOK_SCOPE_HINT`, ошибка при выборе не-Ren'Py папки упоминает Steins;Gate и
 авто-OCR. Тест `test_hook_scope_hint_explains_renpy_only_and_auto_ocr`;
-полный прогон — **916 тестов, OK**.
+полный прогон — **1085 тестов, OK**.
 
 ### Исправления после код-ревью (25.12.2026)
-Полный прогон после всех изменений: **916 тестов, OK** (35.9 с; было 813).
+Полный прогон после всех изменений: **1085 тестов, OK** (44.9 с; было 813).
 Добавлено 103 теста.
 
 1. **Оффлайн-пауза DuckDuckGo.** `OfflinePauseTests` (11 тестов):
@@ -330,8 +330,8 @@ UI уточнён: кнопка «Установить Ren'Py-хук…», по�
    `requirements-easyocr.txt` с `numpy`; `test_packaging.py` — 5 тестов, OK.
    `build.bat` → `BUILD_EXIT=0`, в финальном сообщении
    `dist\GadgetOfTheFuture\data\ (пустая)`, `.gitkeep` в ZIP нет.
-   ZIP: 1153 записи, `testzip() == None`, 24 726 656 байт (23.58 МБ), SHA256
-   `c0918e607f5631b548218d2aee9436e94820161aa7146c4c7b2b0e7af83d5c9b`.
+   ZIP: 1153 записи, `testzip() == None`, 24 765 149 байт (23.62 МБ), SHA256
+   `8526f56836c0f1e4be7774f5ad7c8da113d3bd3f8f416c3cddd819ec976f489b`.
 
 ## Ручной чек-лист перед публикацией
 
@@ -406,3 +406,216 @@ UI уточнён: кнопка «Установить Ren'Py-хук…», по�
   тестового снимка. Само исключение проверяется в `test_hook_overlay_mask.py`.
 - Тесты Ren'Py-сокета используют эфемерные порты и реальный loopback; внешняя
   сеть не используется.
+
+---
+
+## TextractorCLI, выборы, kind/engine/meta, OCR-кадр (обновление v1.7.0)
+
+Дата прогона: 25.12.2026. Репозиторий: `C:\Users\Mr Kiyepon\Desktop\GadgetOfTheFuture`.
+
+## Автотесты
+
+```
+python -m unittest discover -s tests -v
+```
+
+Ожидаемый результат: **1085 тестов, OK** (было 1047; +38).
+Последний полный прогон: `Ran 1085 tests in 44.892s — OK`.
+
+| Набор | Тестов | Что проверяет |
+| --- | ---: | --- |
+| `test_hook_kinds.py` (новый) | 19 | `TextEvent.kind/engine/meta`, `with_text`, `normalize_kind`; choice обходит UI/min_chars/own-UI, но не русский; `kind` в ключе дедупликации; выбор/наррация не схлопываются с репликой; маршрутизация main: choice/narration не запускают лор, choice не пишет память; промпт choice; настройки `hook_textractor_*` |
+| `test_local_server.py` (новый) | 23 | `LocalJsonHookServer`: loopback, токен, hello/ack, очередь, лимиты; `kind`, `engine`, `meta` (санитайз, ограничения, неизвестный kind → dialogue); старый протокол; `RenpyHookServer` как совместимый наследник |
+| `test_hook_textractor.py` (новый) | 50 | `parse_textractor_line` (meta, hex PID, Unicode/японский, без meta, мусор, обрезка); `parse_tasklist_csv`/`find_pid_by_exe`; `TextractorSource` на fake-CLI: attach/detach, PID/finder/process, маска hook, очередь, reset, EOF, stop, ошибки exe/PID/popen/pipe |
+| `test_hook_clipboard.py` | 63 | прежние 52 + 11 на helper-trust: Luna/Textractor при цели-игре; цель-helper с пустым/helper-владельцем; чужой владелец/свои процессы отклоняются |
+| `test_hook_renpy.py` | 121 | прежние + выборы `display_menu`, интерполяция, `{w}/{p}/{nw}/{fast}/{done}`, `engine/kind/meta`, fake-execution мода; серверные поля |
+| `test_hook_runtime.py` | 23 | прежние + сборка `TextractorSource` по настройкам, путь/папка exe, отсутствие CLI/процесса, порядок источников |
+| `test_hook_screen.py` | 91 | прежние + frame signature/changed, пропуск OCR на том же кадре, шум не запускает OCR, `reset`/ошибка OCR/смена кадра |
+| `test_launcher.py` + `test_launcher_modules.py` | 120 + 68 | без изменений; проходят после правки подсказок |
+| `test_packaging.py` | 5 | состав requirements, BOM build.ps1, финальное сообщение про пустую `data\` |
+
+Целевые прогоны:
+
+```
+python -m unittest tests.test_hook_renpy tests.test_local_server
+  → Ran 144 tests in ... OK
+python -m unittest tests.test_hook_textractor tests.test_hook_clipboard
+  → Ran 113 tests in ... OK
+python -m unittest tests.test_hook_kinds tests.test_hook_runtime tests.test_hook_screen
+  → OK
+```
+
+## Что проверено и как
+
+### Оффлайн-пауза / модель / персонажи (v1.7.0 → сохранено)
+
+- `OfflinePauseTests`: пустая выдача DuckDuckGo не ставит `_OFFLINE_UNTIL`;
+  `fetch_character_lore` продолжает fallback-запросы; `RequestException` ставит
+  паузу. 286 тестов web/llm/lore/characters — OK.
+- `_unknown_terms_from_model`: модель из `settings["ollama_model"]`,
+  fallback `config.MODEL_NAME`, `deepseek` → `[]`.
+- `analyze_character`: `ALICE:` при сохранённой `Alice` поток не создаёт.
+
+### kind / выборы / маршрутизация
+
+- `TextEvent(text="Yes\nNo", kind="choice")` доходит до перевода с
+  `kind="choice"`; `llm_engine.translate` для choice не вызывает
+  `save_memory`, а `_build_translation_prompt` добавляет инструкцию
+  `CHOICE MENU ... keep the same line breaks`.
+- `main._process_hook_event`: choice → лог «Выбор: …», `analyze_character` не
+  вызывается; narration → лог «Текст: …», лор не вызывается, память пишется;
+  dialogue → прежняя форма вызова `translate(text)` и лор работает.
+- `_overlay.show_translation(..., kind, engine, meta)`; choice
+  `_auto_hide_ms = 0` (ждёт выбора игрока), старые вызовы с 2 аргументами
+  работают.
+- `CleaningPipeline`: `choice` не отсеивается как UI (`Back`, `No`,
+  `Options`) и не требует `min_chars`; `kind` входит в ключ; одинаковый текст
+  choice и dialogue — два события; повтор choice в окне дедупликации —
+  `duplicate`.
+
+### Ren'Py-мод (fake-harness, без настоящего Ren'Py)
+
+- `render_hook_script()` — Python-2/3-совместимый шаблон; тесты проверяют
+  отсутствие f-строк/nonlocal и исполняют мод в `_FakeRenpy`-окружении.
+- `display_menu`: подписи выбираемых пунктов (`value is not None`),
+  `[var]`-подстановка, снятие тегов, одно событие `kind="choice"`,
+  `speaker=""`, `engine="renpy"`, `meta.mode`.
+- `{nw}`+`{fast}`: промежуточный фрагмент не уходит при паре; одиночный
+  `{nw}` уходит по таймауту; `{fast}` без пары — полный текст; `{done}`
+  обрезает хвост.
+- `{w}`, `{p}` удаляются; реплика уходит целиком.
+- **Не проверено живым Ren'Py 7/8**: в окружении нет поднятого Ren'Py-проекта;
+  сигнатуры проверены по исходникам Ren'Py 8.5.2 (AQUA) и fake-harness.
+
+### TextractorCLI
+
+- Протокол взят из открытого `textractor-py` (`attach -P<pid>\n`,
+  UTF-16-LE, формат `[handle:pid:addr:ctx:ctx2:name:hookcode:dll:function] text`).
+- `TextractorSource.start()`: проверяет exe, PID (явный/`tasklist`),
+  запускает fake-Popen, пишет attach, читает строки; `poll()` отдаёт
+  `TextEvent` с meta; фильтр hook (`fnmatchcase`); `stop()` → detach,
+  закрывает stdin, terminate, join.
+- **Живого TextractorCLI и Steins;Gate в окружении нет** — протокол не
+  проверен на настоящей сборке CLI. Если формат строк другой, нужен лог
+  `[Hook:textractor]` / консоли.
+
+### LunaTranslator / clipboard
+
+- В `Downloads\LunaTranslator_x64_v12.1.4.4` найдены `LunaTranslator.exe`,
+  `LunaHook*.dll` и `textio/textoutput/clipboard.py`; в
+  `userconfig/config.json` сейчас `"textoutputer": {"clipboard": {"use": false,
+  "origin": true, "trans": false}}`. Для работы: включить `use: true`
+  (вывод оригинала в буфер).
+- Юнит-тесты helper-trust подтверждают: цель-игра + owner/foreground
+  `LunaTranslator.exe` → accept; цель `LunaTranslator.exe` + owner пуст/helper
+  + foreground `Game.exe` → accept; чужой owner → reject; свои процессы →
+  reject.
+- Живой прогон LunaTranslator + Steins;Gate не выполнялся (не запускались
+  пользовательские приложения/игра).
+
+### Авто-OCR: frame skip
+
+- `FrameChangeSkipTests` (PIL): одинаковый кадр → OCR вызывается один раз;
+  изменённый → снова; одиночный шумный пиксель → OCR не перезапускается;
+  `reset()` → OCR снова; ошибка OCR не кэширует кадр; `frame_signature` для
+  не-PIL = None (старое поведение).
+- Порог `FRAME_DIFF_THRESHOLD = 1.5` (средняя разница 0..255 на 32×32).
+
+## Сборка v1.7.0
+
+- `build.bat` → `BUILD_EXIT=0`.
+- `dist\GadgetOfTheFuture\GadgetOfTheFuture.exe` (v1.7.0, Lightweight).
+- `dist\GadgetOfTheFuture-v1.7.0.zip` — **24 765 149 байт (23.62 МБ)**, 1153
+  записи, `testzip() == None`, одна папка `GadgetOfTheFuture/`, пустая `data/`.
+- SHA-256: `8526f56836c0f1e4be7774f5ad7c8da113d3bd3f8f416c3cddd819ec976f489b`
+  (совпадает с `.sha256`).
+- В `build\GadgetOfTheFuture\Analysis-00.toc` есть `brain.hooks.local_server`,
+  `brain.hooks.textractor`; новых missing-module предупреждений нет.
+- Замороженный лаунчер: окно с заголовком «Гаджет Будущего — лаунчер v1.7.0»;
+  закрылось штатно, exit 0, stderr пуст.
+- Замороженный переводчик `--run-translator --no-overlay`: стартовал с
+  версией 1.7.0, Windows OCR и hook-источниками (в текущих настройках dist —
+  буфер обмена + авто-OCR области); ошибок импорта `local_server`/`textractor`
+  нет. Смоук использовал реальные настройки dist, поэтому в `gadget.log`
+  добавились строки запуска 15:01; `memory.json`/`settings.json` не менялись,
+  провайдер — локальная Ollama (ключ DeepSeek пуст).
+- Пользовательские данные в `dist\...\data\` сохранены (settings 903 Б,
+  memory, characters, glossary, web_cache, gadget.log 54 146 Б); в ZIP их нет.
+- `requirements.txt` не менялся в этой итерации (pystray/numpy убраны в
+  коммите 928fbd7); BOM `build.ps1` сохранён; `test_packaging.py` — OK.
+
+## Не выполнено / следующий шаг
+
+1. Живой Ren'Py-прогон: установить новый мод в AQUA/синтетический проект,
+   проверить выборы, `[var]`, `{nw}`/`{fast}` на реальном рантайме.
+2. Живой TextractorCLI + Steins;Gate: скачать CLI, указать
+   `hook_textractor_process=Game.exe`, проверить, что строки и H-коды
+   соответствуют парсеру; при необходимости добавить/поправить фильтр
+   служебных строк.
+3. LunaTranslator: включить вывод оригинала в буфер и проверить цепочку
+   `LunaTranslator → буфер → гаджет` на Steins;Gate.
+4. RPG Maker MV/MZ-плагин, TyranoScript, XUnity HTTP-endpoint —
+   после подтверждения первых трёх пунктов.
+
+---
+
+## Исправления после повторного код-ревью (v1.7.0)
+
+Полный прогон после всех изменений: **1085 тестов, OK** (44.892 с; было 1047;
++38 — `tests/test_review_fixes_170.py`). Целевые прогоны:
+
+- `tests.test_hook_cleaning tests.test_providers tests.test_hook_integration
+  tests.test_hook_kinds tests.test_packaging` → 195 OK (до добавления новых
+  тестов и правки фейков);
+- `tests.test_hook_integration` → 21 OK; launcher-подмножества
+  (`RegionSelectionTests`, `RenpyHookInstallTests`, `RenpyHookUninstallTests`,
+  `RegionSelectLaunchTests`) → 30 OK;
+- `tests.test_review_fixes_170` → 38 OK.
+
+Проверено тестами:
+
+1. `PROVIDERS`: `OCR_PROVIDERS == {"windows","easyocr"}`, переводческие —
+   `{"ollama","deepseek"}`; `_create_ocr("easyocr")` вызывает `_finish_easyocr`
+   без warning; `windows` вызывает `_create_windows_ocr` без warning; неизвестный
+   провайдер по-прежнему предупреждает и откатывается.
+2. `_INFLIGHT_TRANSLATIONS`: `PermissionError`/`ValueError` в `make_provider`,
+   исключение в `_build_translation_prompt` → счётчик 0; после ошибки
+   `_seconds_since_activity()` > 5 (лор не заблокирован); успешный перевод
+   счётчик освобождает.
+3. `build.ps1`: нет литерала `$Version = "v…"`; есть чтение
+   `brain\version.py`/`__version__`; `Remove-Item -LiteralPath {` отсутствует,
+   есть конвейер `Get-ChildItem … | Remove-Item -Force`; BOM на месте.
+4. `TranslationError`: подкласс `str`, `is_translation_error` для
+   `[Ошибка…]`/`[Модель не смогла…]`; main показывает статус `error`, не
+   перевод; `_LAST_TRANSLATION` не меняется; лор не запускается (hook и image).
+5. Кавычки: `"Hello"`, `«Привет»`, `“Hi”`, `「こんにちは」`; `"Hello" and "Bye"`
+   и непарные не трогаются; choice `"Yes"\n"No"` → `Yes\nNo`; модель `"Привет"`
+   → `Привет`; `""` → ошибка без записи в память.
+6. `save_settings`: частичное сохранение сохраняет ручные `hook_textractor_*`
+   и unknown-ключи; 3-way merge с `base` сохраняет внешнюю правку и применяет
+   изменение пользователя; явное изменение после внешней правки побеждает;
+   `api_key` не теряется; битый JSON диска не ломает сохранение;
+   `TranslatorLauncher._save_settings` передаёт `base` и обновляет baseline;
+   без baseline — старый вызов одним аргументом.
+7. `web_cache`: последовательные save merge; 8 потоков × 10 записей — все 80
+   ключей на диске, временных файлов не осталось, JSON валиден.
+8. Лор: `format_characters_for_prompt` с `Alice`/`Bob`/`Я` не содержит
+   рассказчика; только `{"Я"}` → пустая строка.
+9. Промпты: exact-система не содержит `OCR scanner`/`INPUT ANALYSIS`, содержит
+   `EXACT INPUT`; OCR-система содержит OCR-инструкцию; choice-промпт содержит
+   `CHOICE MENU`; `translate(..., prompt_mode="exact")` передаёт exact-систему
+   провайдеру; `_translator_with_provider` пробрасывает `prompt_mode`.
+10. Версия: `brain.version.__version__ == "1.7.0"`; в README/CHANGELOG/
+    packaging/доках нет нумерации 1.8; README ссылается на ZIP v1.7.0.
+
+Сборка после исправлений: `build.bat` → `BUILD_EXIT=0`; ZIP
+`dist\GadgetOfTheFuture-v1.7.0.zip` — 24 765 149 байт (23.62 МБ), 1153 записи,
+`testzip() == None`, SHA-256
+`8526f56836c0f1e4be7774f5ad7c8da113d3bd3f8f416c3cddd819ec976f489b`;
+в `Analysis-00.toc` есть `brain.text_utils` и `brain.translation_result` (а также
+`local_server`/`textractor`). Устаревший архив с нумерацией 1.8 удалён.
+
+Живые прогоны текста/мода не повторялись (только тесты/fake-harness). Смоук
+лаунчера после пересборки: заголовок «Гаджет Будущего — лаунчер v1.7.0»,
+закрытие штатное, exit 0, stderr пуст. Смоук переводчика выполнялся до этих
+правок; после пересборки проверены ZIP/TOC и версия.

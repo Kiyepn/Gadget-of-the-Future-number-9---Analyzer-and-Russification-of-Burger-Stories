@@ -81,8 +81,8 @@ class HookEventProcessingTests(unittest.TestCase):
     def test_event_with_speaker_is_translated_with_speaker(self):
         calls = []
 
-        def translate(text, speaker=None):
-            calls.append((text, speaker))
+        def translate(text, speaker=None, prompt_mode=None):
+            calls.append((text, speaker, prompt_mode))
             return "Привет"
 
         analyzed = []
@@ -90,7 +90,9 @@ class HookEventProcessingTests(unittest.TestCase):
         ok = main_module._process_hook_event(event, translate, analyzed.append)
 
         self.assertTrue(ok)
-        self.assertEqual(calls, [("Bree: Hello there", "Bree")])
+        self.assertEqual(
+            calls, [("Bree: Hello there", "Bree", "exact")]
+        )
         self.assertEqual(analyzed, ["Bree: Hello there"])
         self.assertEqual(self.overlay.translations, [("Bree: Hello there", "Привет")])
         self.assertEqual(
@@ -108,7 +110,7 @@ class HookEventProcessingTests(unittest.TestCase):
 
         event = TextEvent(text="Hello", source=SOURCE_RENPY)
         self.assertTrue(main_module._process_hook_event(event, translate, lambda _t: None))
-        self.assertEqual(calls, [(("Hello",), {})])
+        self.assertEqual(calls, [(("Hello",), {"prompt_mode": "exact"})])
 
     def test_empty_event_is_ignored(self):
         translate = mock.Mock(return_value="x")
@@ -183,8 +185,8 @@ class HookLoopTests(unittest.TestCase):
 
         calls = []
 
-        def translate(text, speaker=None):
-            calls.append((text, speaker))
+        def translate(text, speaker=None, prompt_mode=None):
+            calls.append((text, speaker, prompt_mode))
             # После первого перевода останавливаем цикл, чтобы не ждать вечно.
             main_module._stop_event.set()
             return "Привет"
@@ -198,7 +200,7 @@ class HookLoopTests(unittest.TestCase):
                 object(), translate, lambda _t: None, lambda: None, {}
             )
 
-        self.assertEqual(calls, [("Bree: Hello", "Bree")])
+        self.assertEqual(calls, [("Bree: Hello", "Bree", "exact")])
         self.assertTrue(runtime.closed)
 
     def test_hook_loop_without_sources_still_runs_fallback(self):

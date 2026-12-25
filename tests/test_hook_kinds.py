@@ -1,5 +1,5 @@
 # tests/test_hook_kinds.py
-"""kind/engine/meta (v1.8.0): выборы, наррация и маршрутизация без лора/памяти."""
+"""kind/engine/meta (v1.7.0): выборы, наррация и маршрутизация без лора/памяти."""
 
 import os
 import sys
@@ -203,7 +203,10 @@ class MainRoutingTests(unittest.TestCase):
         )
         ok = self.main._process_hook_event(event, translate, analyzed.append)
         self.assertTrue(ok)
-        self.assertEqual(calls, [(("Yes\nNo",), {"kind": KIND_CHOICE})])
+        self.assertEqual(
+            calls,
+            [(("Yes\nNo",), {"kind": KIND_CHOICE, "prompt_mode": "exact"})],
+        )
         self.assertEqual(analyzed, [], "по выбору лор не запускается")
         self.assertEqual(len(self.overlay.translations), 1)
         source, kwargs = self.overlay.translations[0]
@@ -227,13 +230,19 @@ class MainRoutingTests(unittest.TestCase):
         self.assertTrue(
             self.main._process_hook_event(event, translate, analyzed.append)
         )
-        self.assertEqual(calls, [("The rain stopped.", {"kind": KIND_NARRATION})])
+        self.assertEqual(
+            calls,
+            [(
+                "The rain stopped.",
+                {"kind": KIND_NARRATION, "prompt_mode": "exact"},
+            )],
+        )
         self.assertEqual(analyzed, [])
         self.assertEqual(
             self.overlay.translations[0][1].get("kind"), KIND_NARRATION
         )
 
-    def test_dialogue_keeps_old_call_shape_and_runs_lore(self):
+    def test_dialogue_from_hook_uses_exact_prompt_and_runs_lore(self):
         calls = []
 
         def translate(*args, **kwargs):
@@ -245,7 +254,7 @@ class MainRoutingTests(unittest.TestCase):
         self.assertTrue(
             self.main._process_hook_event(event, translate, analyzed.append)
         )
-        self.assertEqual(calls, [(("Hello",), {})])
+        self.assertEqual(calls, [(("Hello",), {"prompt_mode": "exact"})])
         self.assertEqual(analyzed, ["Hello"])
         self.assertEqual(self.overlay.translations[0][1], {})
 

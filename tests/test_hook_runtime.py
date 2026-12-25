@@ -340,7 +340,7 @@ class FakeTextractor:
 
 
 class TextractorRuntimeTests(unittest.TestCase):
-    """Сборка источника TextractorCLI (v1.8.0)."""
+    """Сборка источника TextractorCLI (v1.7.0)."""
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(prefix="gadget_textractor_")

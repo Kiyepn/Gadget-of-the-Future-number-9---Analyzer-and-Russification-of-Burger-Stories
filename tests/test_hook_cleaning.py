@@ -440,7 +440,9 @@ class PipelineTests(unittest.TestCase):
         pipe.ingest(TextEvent(text=first, source=SOURCE_SCREEN), now=0.0)
         event = pipe.poll(now=0.1)
         self.assertIsNotNone(event)
-        self.assertEqual(event.text, '"Um, sure. I guess so."')
+        # v1.7.0: внешние кавычки снимаются, чтобы модель не переводила их
+        # как часть реплики (см. brain.text_utils.strip_outer_quotes).
+        self.assertEqual(event.text, "Um, sure. I guess so.")
         for index, variant in enumerate(variants, start=1):
             self.assertEqual(
                 pipe.ingest(

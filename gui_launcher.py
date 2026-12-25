@@ -309,6 +309,10 @@ class TranslatorLauncher(ctk.CTk):
 
         setup_logging()
         self.settings = load_settings()
+        # Снимок последних загруженных/сохранённых настроек: save_settings()
+        # использует его для трёхстороннего merge с settings.json, чтобы
+        # ручные правки hook_textractor_* не затирались лаунчером.
+        self._settings_baseline = dict(self.settings)
         self._theme = apply_theme(self.settings.get("launcher_theme", "violet"))
 
         self.process = None
@@ -1132,9 +1136,34 @@ class TranslatorLauncher(ctk.CTk):
             "create_shortcut": bool(self.create_shortcut_var.get()),
         })
         try:
-            self.settings = save_settings(merged)
+            self.settings = self._save_settings(merged)
         except Exception as exc:
             self._set_status(f"Не удалось сохранить настройки: {exc}", kind="error")
+
+    def _save_settings(self, settings):
+        """Сохраняет настройки с merge относительно последнего снимка.
+
+        ``_settings_baseline`` — что лаунчер видел последним; если ключ на
+        диске изменился снаружи (например, hook_textractor_* поправили руками),
+        а лаунчер его не трогал, save_settings оставит внешнее значение.
+        У тестовых заглушек без baseline — прежний вызов с одним аргументом.
+        """
+        # Только __dict__: у Tk-подклассов без __init__ (тестовые заглушки)
+        # обычный getattr уходит в tkinter.__getattr__ и зацикливается.
+        base = _self_attr(self, "_settings_baseline", None)
+        try:
+            if base is not None:
+                saved = save_settings(settings, base=base)
+            else:
+                saved = save_settings(settings)
+        except TypeError:
+            # Старый/подменённый save_settings, не принимающий base=.
+            saved = save_settings(settings)
+        try:
+            self._settings_baseline = dict(saved)
+        except Exception:
+            pass
+        return saved
 
     def _store_settings(self, updates):
         """Дописывает updates в self.settings и сохраняет файл.
@@ -1147,7 +1176,7 @@ class TranslatorLauncher(ctk.CTk):
         merged = dict(self.settings)
         merged.update(updates or {})
         try:
-            self.settings = save_settings(merged)
+            self.settings = self._save_settings(merged)
             return True
         except Exception as exc:
             _log_to(self, "exception", "Не удалось сохранить настройки")
@@ -2247,7 +2276,7 @@ class TranslatorLauncher(ctk.CTk):
         merged = dict(self.settings)
         merged["launcher_theme"] = name
         try:
-            self.settings = save_settings(merged)
+            self.settings = self._save_settings(merged)
         except Exception as exc:
             self._set_status(f"Не удалось сохранить тему: {exc}", kind="error")
             return

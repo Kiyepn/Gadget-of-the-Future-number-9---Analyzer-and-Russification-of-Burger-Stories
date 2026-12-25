@@ -1,12 +1,55 @@
 # Changelog
 
-## v1.8.0 — TextractorCLI, выборы и типы событий
+## v1.7.0 — обновление: TextractorCLI, выборы и типы событий
 
-Промежуточный релиз после код-ревью v1.7.0. Главное: нативные Win32-игры
+Обновление в рамках v1.7.0 (без смены версии). Главное: нативные Win32-игры
 (Steins;Gate и др.) теперь можно переводить точным текстом через
 TextractorCLI или буфер LunaTranslator; Ren'Py-хук понимает выборы,
 интерполяцию и диалоговые теги; авто-OCR не вызывает WinOCR на статичном
 кадре.
+
+### Исправлено после повторного код-ревью (v1.7.0)
+- **Конфликт имён `PROVIDERS` в main.py.** Импорт OCR-провайдеров переименован в
+  `OCR_PROVIDERS`; таблица `PROVIDERS` из `brain.providers` (ollama/deepseek)
+  больше не перезаписывает OCR-таблицу. `ocr_provider="easyocr"` снова
+  выбирается, `windows` не пишет ложное «Неизвестный провайдер OCR» и не
+  уходит в аварийный откат. Тесты — `OcrProviderCollisionTests`.
+- **Утечка `_INFLIGHT_TRANSLATIONS`.** `_begin_translation()` теперь
+  вызывается только после успешного `make_provider()` и до `try/finally` с
+  `_end_translation()`; ранний возврат `[Ошибка: …]` больше не оставляет
+  счётчик > 0 (лор не ждёт 60 с). Тесты — `InflightLeakTests`.
+- **`build.ps1`: `Remove-Item -LiteralPath { $_.FullName }`.** Исправлено на
+  конвейер `| Remove-Item -Force`; временные/пользовательские файлы в `data\`
+  реально удаляются перед ZIP. Проверка — `BuildAndVersionTests`.
+- **`$Version` из `brain/version.py`.** В `build.ps1` больше нет второго
+  литерала версии: она читается из `brain/version.py`; версия остаётся
+  **1.7.0** (лишняя нумерация 1.8 убрана из кода/документации/имени ZIP).
+- **Ошибка перевода отделена от текста.** `llm_engine.translate` возвращает
+  `TranslationError` (подкласс `str`, совместим со старыми сравнениями);
+  `main` при ошибке пишет `Ошибка перевода: …`, показывает статус-карточку
+  `error`, не заменяет ею `_LAST_TRANSLATION` (F6), не сохраняет в память и
+  не запускает лор; ошибки в виде строки `[Ошибка…]` от внешних translate
+  тоже распознаются (`brain/translation_result.py`).
+- **Внешние кавычки.** `brain/text_utils.strip_outer_quotes` снимает парную
+  обёртку (`"…"`, `«…»`, `“…”`, `「…」`) с исходного текста (построчно для
+  выбора) и с ответа модели; несколько самостоятельных цитат не ломаются
+  (`"A" and "B"` не трогается).
+- **Merge в `save_settings`.** Перед записью `settings.json` перечитывается с
+  диска: частичное сохранение сохраняет ручные `hook_textractor_*` и неизвестные
+  ключи; для лаунчера — трёхсторонний merge с `_settings_baseline` (внешние
+  правки сохраняются, явные изменения пользователя побеждают). `api_key`
+  не теряется при сохранении других ключей.
+- **Разные промпты.** `translate(..., prompt_mode="ocr"|"exact")`: для
+  Ren'Py/Textractor/clipboard — exact (из `SYSTEM_PROMPT` убрана OCR-инструкция
+  «чинить битые слова», добавлен `EXACT INPUT`); для авто-OCR и Win+Shift+S —
+  прежний OCR-промпт; choice всегда exact + инструкция по строкам.
+- **`web_cache.json`.** `_CACHE_LOCK`, уникальные tmp через `mkstemp` и merge
+  с диском перед заменой — параллельные поиски не теряют записи и не пишут в
+  один `.tmp`.
+- **«Я» в лоре.** `format_characters_for_prompt` исключает рассказчика «Я»
+  (регистр не важен), даже если он сохранён в `characters.json`; если кроме
+  него никого нет — блок лора пуст.
+- **Тесты:** добавлен `test_review_fixes_170.py` (38) — `916 → 1085` (+169).
 
 ### Добавлено
 - **`kind`, `engine`, `meta` у `TextEvent`** (`brain/hooks/base.py`):
@@ -55,8 +98,9 @@ TextractorCLI или буфер LunaTranslator; Ren'Py-хук понимает �
   (средняя попиксельная разница > 1.5). Если кадр не изменился, WinOCR не
   вызывается; смена области, `reset()`/пауза и ошибка OCR очищают отпечаток.
   На не-PIL grabber (тесты) поведение прежнее.
-- **Тесты:** 916 → **1047** (+131): `test_hook_kinds.py` (19),
+- **Тесты:** 916 → **1085** (+169): `test_hook_kinds.py` (19),
   `test_local_server.py` (23), `test_hook_textractor.py` (50),
+  `test_review_fixes_170.py` (38),
   расширения `test_hook_renpy.py`, `test_hook_clipboard.py`,
   `test_hook_runtime.py`, `test_hook_screen.py`.
 
@@ -81,9 +125,9 @@ TextractorCLI или буфер LunaTranslator; Ren'Py-хук понимает �
 - `brain/settings.py` — новые ключи `hook_textractor_*` с валидацией.
 - `gui_launcher.py` — подсказка про LunaTranslator/TextractorCLI в карточке
   захвата; подсказка буфера упоминает helper-процессы.
-- `brain/version.py`, `build.ps1`, `packaging/README-USER.txt` — версия **1.8.0**.
-- Документация: README, этот CHANGELOG, `docs/release-notes-1.8.0.md`,
-  `docs/testing-v1.8.0.md`.
+- Версия остаётся **1.7.0**; `build.ps1` теперь берёт её из `brain/version.py`.
+- Документация: README, этот CHANGELOG, `docs/release-notes-1.7.0.md`,
+  `docs/testing-v1.7.0.md`.
 
 ### Не входит в эту итерацию
 - Плагин RPG Maker MV/MZ и TyranoScript, HTTP-endpoint для
@@ -174,10 +218,11 @@ TextractorCLI или буфер LunaTranslator; Ren'Py-хук понимает �
   выглядит как `Имя: реплика`, в логе — `[Hook:renpy] Текст: ...`.
 - **`--select-region <json>`** в `main.py` (нужен лаунчеру и замороженному exe;
   добавлен в делегируемые флаги `gui_launcher.py`).
-- **Тесты:** 353 → 916. Новые наборы: `test_hook_cleaning.py`,
+- **Тесты:** 353 → 1085. Новые наборы: `test_hook_cleaning.py`,
   `test_hook_manager.py`, `test_hook_runtime.py`, `test_hook_clipboard.py`,
   `test_hook_screen.py`, `test_hook_renpy.py`, `test_hook_overlay_mask.py`,
   `test_hook_integration.py`, `test_launcher_modules.py`, `test_packaging.py`,
+  `test_review_fixes_170.py`,
   плюс 120 тестов `test_launcher.py` и 68 тестов вынесенных модулей лаунчера.
   Живые проверки: Ren'Py 7.3.5 и 8.5.2 (синтетические
   проекты), AQUA 8.5.2 (настоящая игра: получены hello и реплика).

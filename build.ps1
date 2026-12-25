@@ -1,5 +1,6 @@
 ﻿# build.ps1
-# Сборка «Гаджет Будущего» v1.8.0 (Lightweight) в .exe (--onedir).
+# Сборка «Гаджет Будущего» (Lightweight) в .exe (--onedir).
+# Версия берётся из brain/version.py — не дублируем её литералом здесь.
 #
 # Запускается через build.bat (ASCII-обёртка). Логика внутри PowerShell, а не
 # cmd, по важной причине: cmd.exe разбирает .bat в текущей кодовой странице
@@ -37,7 +38,6 @@ try {
 }
 
 $AppName = "GadgetOfTheFuture"
-$Version = "v1.8.0"
 $SizeLimitMb = 100
 
 function Stop-WithError([string]$Message) {
@@ -103,6 +103,18 @@ if (-not (Test-Path -LiteralPath (Join-Path $Root "gui_launcher.py") -PathType L
     Stop-WithError "В каталоге $Root нет gui_launcher.py — это не корень проекта."
 }
 Set-Location -LiteralPath $Root
+
+# --- Версия из brain/version.py (единый источник) --------------------------
+$VersionFile = Join-Path $Root "brain\version.py"
+if (-not (Test-Path -LiteralPath $VersionFile -PathType Leaf)) {
+    Stop-WithError "Не найден brain\version.py — не могу определить версию сборки."
+}
+$VersionText = Get-Content -LiteralPath $VersionFile -Raw -Encoding UTF8
+if ($VersionText -match '__version__\s*=\s*["'']([^"'']+)["'']') {
+    $Version = "v" + $Matches[1].Trim()
+} else {
+    Stop-WithError "В brain\version.py не найдена строка __version__ = ""...""."
+}
 
 $DistRoot = Join-Path $Root "dist"
 $DistDir = Join-Path $DistRoot $AppName
@@ -319,7 +331,7 @@ foreach ($pattern in @(
     "characters.json", "memory.json", "glossary.json", "web_cache.json"
 )) {
     Get-ChildItem -LiteralPath $dataDir -Filter $pattern -File -ErrorAction SilentlyContinue |
-        Remove-Item -LiteralPath { $_.FullName } -Force -ErrorAction SilentlyContinue
+        Remove-Item -Force -ErrorAction SilentlyContinue
 }
 Get-ChildItem -LiteralPath $DistDir -Recurse -Directory -Filter "__pycache__" -ErrorAction SilentlyContinue |
     Remove-Item -Recurse -Force -ErrorAction SilentlyContinue

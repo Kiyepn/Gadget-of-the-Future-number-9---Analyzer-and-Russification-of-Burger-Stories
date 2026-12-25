@@ -10,6 +10,8 @@ import html
 import json
 import os
 import re
+import tempfile
+import threading
 import time
 
 import requests
@@ -31,6 +33,8 @@ _HEADERS = {
 # Если сети нет — не стучимся в DuckDuckGo на каждый кадр, а делаем паузу.
 _OFFLINE_UNTIL = 0.0
 _OFFLINE_PAUSE = 60.0
+#: Сериализует чтение/запись web_cache.json между потоками (лор/термины).
+_CACHE_LOCK = threading.RLock()
 
 # Частотные английские слова, которые НЕ считаем неизвестными терминами.
 _COMMON_WORDS = {
@@ -178,7 +182,7 @@ def is_valid_search_term(term):
     return True
 
 
-def _load_cache():
+def _load_cache_unlocked():
     ensure_data_dir()
     path = cache_path()
     if not os.path.exists(path):
@@ -191,20 +195,46 @@ def _load_cache():
         return {}
 
 
+def _load_cache():
+    with _CACHE_LOCK:
+        return _load_cache_unlocked()
+
+
 def _save_cache(cache):
-    """Атомарная запись кэша: не оставляет обрезанный JSON при сбое."""
-    path = cache_path()
-    tmp = f"{path}.tmp"
-    try:
-        with open(tmp, 'w', encoding='utf-8') as f:
-            json.dump(cache, f, ensure_ascii=False, indent=2)
-        os.replace(tmp, path)
-    except Exception:
+    """Атомарная запись кэша: уникальный tmp, lock и merge с диском.
+
+    * ``_CACHE_LOCK`` защищает read-modify-write от одновременных потоков;
+    * ``mkstemp`` даёт уникальный временный файл (раньше все писали в один
+      ``web_cache.json.tmp`` и могли перетереть друг друга);
+    * перед записью перечитываем диск и дополняем его новыми ключами, чтобы
+      параллельный поиск терминов и лора не терял чужие результаты.
+    """
+    with _CACHE_LOCK:
+        ensure_data_dir()
+        path = cache_path()
+        merged = _load_cache_unlocked()
+        if isinstance(cache, dict):
+            merged.update(cache)
+        tmp_path = None
         try:
-            if os.path.exists(tmp):
-                os.remove(tmp)
+            directory = os.path.dirname(path) or "."
+            fd, tmp_path = tempfile.mkstemp(
+                prefix=".web_cache-", suffix=".tmp", dir=directory
+            )
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                json.dump(merged, f, ensure_ascii=False, indent=2)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp_path, path)
+            tmp_path = None
         except Exception:
             pass
+        finally:
+            if tmp_path:
+                try:
+                    os.remove(tmp_path)
+                except Exception:
+                    pass
 
 
 def _clean(text):

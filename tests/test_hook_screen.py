@@ -1351,7 +1351,7 @@ class RegionSelectNoGuiTests(ResultFileTestBase):
 
 
 class FrameChangeSkipTests(unittest.TestCase):
-    """Дешёвая проверка кадра до WinOCR (v1.8.0)."""
+    """Дешёвая проверка кадра до WinOCR (v1.7.0)."""
 
     def setUp(self):
         from PIL import Image

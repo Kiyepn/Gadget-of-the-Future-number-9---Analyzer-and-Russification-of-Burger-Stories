@@ -176,7 +176,7 @@ Windows OCR на статичном кадре периодически выда
   больше не обещает `.gitkeep` в пустой `data\`.
 
 ## На чём проверено
-- 916 автотестов: полный прогон зелёный; тесты не трогают реальную игру, буфер
+- 1085 автотестов: полный прогон зелёный; тесты не трогают реальную игру, буфер
   обмена, экран и боевой журнал.
 - Ren'Py 8.5.2: синтетический проект на рантайме AQUA — `hello` + 2 реплики
   (Eileen и рассказчик).
@@ -201,7 +201,7 @@ Windows OCR на статичном кадре периодически выда
 - Замороженный exe, короткая реплика: `"Um, sure. I guess so." O` → `C` → `O` —
   один `[Hook:screen]` и один `Перевод:`; после смены на новую строку — второй
   перевод.
-- После исправлений: 916 тестов, OK; пустая выдача DuckDuckGo больше не глушит
+- После исправлений: 1085 тестов, OK; пустая выдача DuckDuckGo больше не глушит
   fallback; unknown-check использует выбранную модель; `ALICE:` при `Alice` не
   запускает анализ; авто-OCR стартует при окне вне области и ждёт перемещения;
   Win32-прототипы проверены на 64-битном Python.
@@ -209,8 +209,8 @@ Windows OCR на статичном кадре периодически выда
   при пересборке (в ZIP они не попадают); состояние хука AQUA восстановлено.
 - Собранный exe v1.7.0 (пересобран после код-ревью): лаунчер открывается и
   закрывается штатно (заголовок «Гаджет Будущего — лаунчер v1.7.0», exit 0);
-  ZIP чистый (без данных пользователя), 23.58 МБ, SHA256
-  `c0918e607f5631b548218d2aee9436e94820161aa7146c4c7b2b0e7af83d5c9b`.
+  ZIP чистый (без данных пользователя), 23.62 МБ, SHA256
+  `8526f56836c0f1e4be7774f5ad7c8da113d3bd3f8f416c3cddd819ec976f489b`.
 - Windows 11, RTX 3050 8 ГБ.
 
 ## Известные ограничения
@@ -224,3 +224,142 @@ Windows OCR на статичном кадре периодически выда
   ограничивают оверлей.
 - Если игра уже запущена, установленный хук подхватится только после её
   перезапуска.
+
+---
+
+## TextractorCLI, выборы и типы событий (обновление v1.7.0)
+
+Промежуточный релиз после код-ревью v1.7.0. Главное: нативные Win32-игры
+(Steins;Gate и другие) теперь можно переводить точным текстом через
+TextractorCLI или через буфер LunaTranslator; Ren'Py-хук понимает выборы,
+интерполяцию и диалоговые теги; авто-OCR не вызывает WinOCR на статичном кадре.
+Версия: **1.7.0** (без смены версии).
+
+## 1. TextractorCLI и LunaTranslator (нативные Win32-игры)
+
+- `brain/hooks/textractor.py`: новый `TextSource` поверх `TextractorCLI.exe`.
+  Запускает CLI, пишет `attach -P<pid>`, читает UTF-16-LE stdout, разбирает
+  строки `[handle:pid:addr:ctx:ctx2:name:hookcode:dll:function] text`, отдаёт
+  `TextEvent(source="textractor", engine="textractor", kind="dialogue",
+  meta={"hook","name","dll","function","pid"})`. PID берётся явно или ищется
+  по имени exe через `tasklist`; есть маска H-кода (`HSN-*`, `HW-4*14`).
+  Гаджет **не внедряет DLL** — только запускает CLI, который делает это сам.
+- Настройки в `data/settings.json`:
+  ```json
+  "hook_textractor_enabled": true,
+  "hook_textractor_path": "",
+  "hook_textractor_process": "Game.exe",
+  "hook_textractor_pid": 0,
+  "hook_textractor_hook": ""
+  ```
+  `hook_textractor_path` — путь к `TextractorCLI.exe` или папке (пусто — поиск
+  рядом с лаунчером, в `data/` и `PATH`). Для Steins;Gate Steam процесс —
+  `Game.exe`. `hook_textractor_hook` — необязательный фильтр; пусто — все хуки.
+- **LunaTranslator через буфер (проще):** включи в LunaTranslator вывод
+  *исходного* текста в буфер обмена и в гаджете чекбокс «Ловить текст из
+  буфера обмена». `clipboard.py` теперь доверяет `LunaTranslator.exe`,
+  `LunaTranslator_admin.exe`, `LunaTranslator_debug.exe`, `Textractor.exe`,
+  `TextractorCLI.exe` — даже если цель защиты задана как exe игры и фокус не на
+  игре. При цели = самому LunaTranslator принимается текст от helper'а или с
+  пустым владельцем. Свои процессы по-прежнему отклоняются.
+- TextractorCLI в архив не входит (сторонний GPL-проект); LunaTranslator уже
+  установлен у пользователя в `Downloads\LunaTranslator_x64_v12.1.4.4`.
+- Живого прогона с реальным TextractorCLI/Steins;Gate не было (CLI в окружении
+  отсутствует): протокол проверен тестами и fake-CLI.
+
+## 2. Выборы, интерполяция и метаданные Ren'Py
+
+- `TextEvent` получил `kind` (`dialogue` / `choice` / `narration`),
+  `engine` (`renpy`, `textractor`, …) и `meta` (например, `{"mode":"nvl"}`).
+- Ren'Py-мод перехватывает `display_menu` (экранные и legacy-меню) и отправляет
+  все выбираемые пункты одного меню одним событием `kind="choice"` (по строке
+  на пункт). Выборы **не попадают в память диалога и лор**; карточка держится
+  до следующей реплики. `narration` (who пуст) пишется в память, но лор не
+  запускает.
+- Мод подставляет `[переменные]` через `renpy.exports.substitute(...,
+  translate=False)` (fallback — `renpy.substitutions.substitute`, затем
+  исходный текст): `[player_name]` больше не уходит в модель как есть.
+- `{w}`, `{p}` и их варианты с `=…` убираются, реплика переводится целиком.
+  Пара `"…{nw}"` + `"…{fast}…"` придерживается до 0.8 с: промежуточный
+  фрагмент отбрасывается, уходит полная вторая реплика. Одиночный `{nw}` по
+  таймауту всё же отправляется. Текст после `{done}` игнорируется.
+- Каждое сообщение несёт `engine="renpy"`, `kind` и `meta={"mode":"adv"|"nvl"}`.
+
+## 3. Общий локальный сервер
+
+- `brain/hooks/local_server.py` — `LocalJsonHookServer`: loopback 127.0.0.1,
+  токен через `hmac.compare_digest`, hello/ack, очередь, лимиты, таймауты.
+  `renpy_server.py` стал совместимым наследником.
+- Сервер принимает `kind`, `engine`, `meta` (meta — только простые значения,
+  ≤16 ключей, ≤4096 символов JSON); неизвестный/пустой kind → `dialogue`;
+  старый протокол без новых полей работает. Это база для будущих движков
+  (RPG Maker, Unity и т.п.).
+
+## 4. Авто-OCR: пропуск неизменного кадра
+
+- `frame_signature()` — уменьшенная 32×32 grayscale-копия; `frame_changed()` —
+  средняя попиксельная разница > 1.5. Если кадр не изменился, WinOCR не
+  вызывается. Смена области, `reset()`/пауза и ошибка OCR сбрасывают отпечаток.
+  На не-PIL grabber поведение прежнее.
+- Предобработка (grayscale/контраст/инверсия) в эту итерацию не входит.
+
+## Что не входит
+
+- Плагин RPG Maker MV/MZ и TyranoScript.
+- HTTP-endpoint для XUnity.AutoTranslator / Unity.
+- Frida/C++-инъекции в основной exe (не добавлялись; идея остаётся внешним
+  R&D-инструментом).
+- Живой тест на настоящем Ren'Py 7/8 и на реальном TextractorCLI + Steins;Gate:
+  мод проверен исполняемым fake-harness и compile-проверками, Textractor — тестами
+  протокола.
+
+## Проверка и артефакты
+
+- Полный прогон: **1085 тестов, OK** (было 1047; +38).
+- Сборка: `build.bat` → `BUILD_EXIT=0`; `dist\GadgetOfTheFuture\GadgetOfTheFuture.exe`.
+- ZIP: `dist\GadgetOfTheFuture-v1.7.0.zip`, **23.62 МБ** (24 765 149 байт),
+  1153 записи, `testzip() == None`, без данных пользователя.
+  SHA-256: `8526f56836c0f1e4be7774f5ad7c8da113d3bd3f8f416c3cddd819ec976f489b`.
+- Замороженный лаунчер v1.7.0 открылся (заголовок «Гаджет Будущего — лаунчер
+  v1.7.0») и закрылся штатно, exit 0, пустой stderr.
+- В `Analysis-00.toc` присутствуют `brain.hooks.local_server` и
+  `brain.hooks.textractor`; `requirements.txt` не менялся по составу.
+- Пользовательские данные в `dist\...\data\` сохранены (settings, memory,
+  characters, glossary, web_cache, gadget.log), в ZIP их нет.
+
+---
+
+## Исправления после повторного код-ревью (v1.7.0)
+
+Версия остаётся **1.7.0**; лишняя нумерация 1.8 убрана из кода, документации и имени
+архива. `build.ps1` теперь берёт версию из `brain/version.py`.
+
+- **`PROVIDERS` в main.py:** OCR-таблица переименована в `OCR_PROVIDERS`.
+  `easyocr` снова выбирается, `windows` работает без ложного предупреждения и
+  аварийного отката. Добавлены `OcrProviderCollisionTests`.
+- **`_INFLIGHT_TRANSLATIONS`:** `_begin_translation()` перенесён после
+  успешного `make_provider()`; ранний возврат ошибки больше не оставляет
+  счётчик > 0 (лор не ждёт `LORE_IDLE_MAX_WAIT`).
+- **`build.ps1`:** `Remove-Item -LiteralPath { $_.FullName }` заменён на
+  конвейер `| Remove-Item -Force`; версия читается из `brain/version.py`.
+- **Ошибка ≠ перевод:** `llm_engine.translate` возвращает `TranslationError`
+  (подкласс `str`); main показывает ошибку статусом `error`, не пишет её в
+  `_LAST_TRANSLATION`, память и не запускает лор. Внешние строки `[Ошибка…]`
+  тоже распознаются.
+- **Внешние кавычки:** `strip_outer_quotes` снимает парную обёртку с исходного
+  текста (для выбора — построчно) и с ответа модели; `"A" and "B"` не ломается.
+- **`save_settings` merge:** перечитывает `settings.json` перед записью;
+  лаунчер передаёт `_settings_baseline` для трёхстороннего merge, поэтому
+  ручные `hook_textractor_*` не затираются.
+- **Промпты:** `prompt_mode="exact"` для Ren'Py/Textractor/clipboard (без
+  OCR-инструкции «чинить битые слова», с `EXACT INPUT`); `"ocr"` для
+  авто-OCR/Win+Shift+S; choice — exact + построчная инструкция.
+- **`web_cache.json`:** lock, уникальные tmp (`mkstemp`), merge с диском.
+- **Лор:** рассказчик «Я» исключён из `Character Lore`.
+- **Тесты:** 1085, OK (было 1047; +38, новый `test_review_fixes_170.py`).
+- **Сборка:** `dist\GadgetOfTheFuture-v1.7.0.zip` — 24 765 149 байт (23.62 МБ),
+  1153 записи, `testzip() == None`, SHA-256
+  `8526f56836c0f1e4be7774f5ad7c8da113d3bd3f8f416c3cddd819ec976f489b`.
+- **Не входит (следующий шаг):** разделение потока опроса и потока перевода
+  (F8/F9 и быстрые реплики); RPG Maker/Unity-адаптеры; живой прогон
+  TextractorCLI/Ren'Py.

@@ -41,12 +41,13 @@ from brain.ocr_providers import (
     PROVIDER_EASYOCR,
     PROVIDER_LABELS,
     PROVIDER_WINDOWS,
-    PROVIDERS,
+    PROVIDERS as OCR_PROVIDERS,
 )
 from brain.overlay import Overlay
 from brain.paths import data_location_hint, ensure_data_dir
 from brain.providers import PROVIDERS, make_provider, settings_fingerprint
 from brain.settings import load_settings, settings_path
+from brain.translation_result import is_translation_error
 from brain.version import APP_TITLE, __version__
 
 log = logging.getLogger(__name__)
@@ -128,7 +129,7 @@ def _create_ocr(settings):
     По умолчанию используется системный движок Windows (Windows Native).
     """
     provider = str(settings.get("ocr_provider") or DEFAULT_PROVIDER).strip().lower()
-    if provider not in PROVIDERS:
+    if provider not in OCR_PROVIDERS:
         log.warning(
             "Неизвестный провайдер OCR %r — использую %s.", provider, DEFAULT_PROVIDER
         )
@@ -469,7 +470,9 @@ def _sync_overlay_settings():
 
 # ============ цикл захвата ============
 
-def _translate_text(translate, text, speaker=None, kind=KIND_DIALOGUE):
+def _translate_text(
+    translate, text, speaker=None, kind=KIND_DIALOGUE, prompt_mode="ocr"
+):
     """Вызывает translate; имя говорящего и kind передаём, только если нужны.
 
     Для обычной реплики (speaker пуст, kind="dialogue") сохраняем прежнюю
@@ -480,6 +483,8 @@ def _translate_text(translate, text, speaker=None, kind=KIND_DIALOGUE):
     extra = {}
     if kind != KIND_DIALOGUE:
         extra["kind"] = kind
+    if prompt_mode != "ocr":
+        extra["prompt_mode"] = prompt_mode
     if speaker:
         return translate(text, speaker=speaker, **extra)
     return translate(text, **extra)
@@ -487,23 +492,38 @@ def _translate_text(translate, text, speaker=None, kind=KIND_DIALOGUE):
 
 def _translate_and_show(
     source_text, translate, speaker=None, kind=KIND_DIALOGUE,
-    engine="", meta=None,
+    engine="", meta=None, source="",
 ):
     """Переводит текст, обновляет оверлей и последний перевод (для F6).
 
     Карточка «Нейросеть думает...» показывается до запроса, как и раньше для
     OCR-кадра. Журнал перевода ведётся здесь, чтобы все источники (OCR, хук,
     буфер) писали его одинаково.
+
+    Ошибка перевода (``TranslationError`` / строка ``[Ошибка…]``) не считается
+    переводом: она пишется в журнал как ошибка и показывается статусом
+    «error», не попадает в ``_LAST_TRANSLATION`` (F6 не повторяет ошибку) и не
+    отображается как текст перевода.
     """
     global _LAST_TRANSLATION
     kind = normalize_kind(kind)
     engine = str(engine or "").strip().lower()
     meta = dict(meta or {})
+    # Точный текст хука/буфера не должен «чиниться» как OCR; для авто-OCR и
+    # Win+Shift+S остаётся OCR-промпт. Пустой source — классический OCR.
+    src = str(source or "").strip().lower()
+    prompt_mode = "ocr" if src in ("", "screen", "screenshot", "ocr") else "exact"
     if _overlay is not None:
         _overlay.show_status("Нейросеть думает...", "info", duration=0)
     translated = _translate_text(
-        translate, source_text, speaker=speaker, kind=kind
+        translate, source_text, speaker=speaker, kind=kind,
+        prompt_mode=prompt_mode,
     )
+    if is_translation_error(translated):
+        log.error("Ошибка перевода: %s", translated)
+        if _overlay is not None:
+            _overlay.show_status(str(translated), "error", duration=8)
+        return translated
     log.info("Перевод: %s", translated)
     _LAST_TRANSLATION = (source_text, translated)
     if _overlay is not None:
@@ -524,7 +544,9 @@ def _process_image_capture(image, ocr, translate, analyze_character):
         log.info("Текст на изображении не распознан.")
         return False
     log.info("OCR: %s", text)
-    _translate_and_show(text, translate)
+    translated = _translate_and_show(text, translate)
+    if is_translation_error(translated):
+        return True
     try:
         analyze_character(text)
     except Exception:
@@ -543,10 +565,13 @@ def _process_hook_event(event, translate, analyze_character):
         log.info("[Hook:%s] Выбор: %s", event.source or "?", source_text)
     else:
         log.info("[Hook:%s] Текст: %s", event.source or "?", source_text)
-    _translate_and_show(
+    translated = _translate_and_show(
         source_text, translate, speaker=event.speaker or None,
         kind=kind, engine=engine, meta=getattr(event, "meta", None),
+        source=event.source or "",
     )
+    if is_translation_error(translated):
+        return True
     # Выборы/меню и наррация не запускают фоновый лор: карточка персонажа
     # строится только по репликам с говорящим. Память для choice не пишется
     # внутри llm_engine.translate; для narration — пишется.
@@ -908,7 +933,9 @@ def _translator_with_provider(translate, settings):
     """
     state = {"settings": dict(settings or {}), "provider": _create_llm_provider(settings)}
 
-    def _translate(text, speaker=None, kind=KIND_DIALOGUE):
+    def _translate(
+        text, speaker=None, kind=KIND_DIALOGUE, prompt_mode="ocr"
+    ):
         try:
             fresh = load_settings()
         except Exception:
@@ -935,6 +962,8 @@ def _translator_with_provider(translate, settings):
         extra = {}
         if kind != KIND_DIALOGUE:
             extra["kind"] = kind
+        if prompt_mode != "ocr":
+            extra["prompt_mode"] = prompt_mode
         if provider is None:
             # translate() построит провайдера сама и вернёт понятное сообщение
             # об ошибке вместо падения цикла захвата.

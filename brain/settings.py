@@ -49,7 +49,7 @@ DEFAULT_SETTINGS = {
     "hook_renpy_enabled": True,               # слушать Ren'Py-хук, если он установлен
     "hook_clipboard_enabled": False,          # явное включение захвата из буфера обмена
     "hook_clipboard_process": "",             # exe игры для защиты буфера от чужих данных
-    # TextractorCLI (v1.8.0): нативные Win32-движки (Steins;Gate, Kirikiri, ...).
+    # TextractorCLI (v1.7.0): нативные Win32-движки (Steins;Gate, Kirikiri, ...).
     # Продвинутый источник: путь к CLI, процесс игры (или PID) и H-код-фильтр.
     "hook_textractor_enabled": False,
     "hook_textractor_path": "",               # TextractorCLI.exe; пусто — поиск рядом/exe
@@ -258,22 +258,33 @@ def _load_api_key(raw):
     return raw  # старый открытый формат — читаем как есть
 
 
+def _read_stored_settings():
+    """Сохранённые настройки с диска (api_key расшифрован) или ``{}``."""
+    path = settings_path()
+    if not os.path.exists(path):
+        return {}
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            stored = json.load(f)
+    except Exception as exc:
+        logging.getLogger(__name__).warning(
+            "Не удалось прочитать settings.json: %s", exc
+        )
+        return {}
+    if not isinstance(stored, dict):
+        return {}
+    stored = dict(stored)
+    raw_key = stored.pop("api_key", "")
+    result = {k: v for k, v in stored.items() if v is not None}
+    result["api_key"] = _load_api_key(raw_key)
+    return result
+
+
 def load_settings():
     """Возвращает настройки: переменные окружения > settings.json > дефолты."""
     ensure_data_dir()
     settings = dict(DEFAULT_SETTINGS)
-
-    path = settings_path()
-    if os.path.exists(path):
-        try:
-            with open(path, "r", encoding="utf-8") as f:
-                stored = json.load(f)
-            if isinstance(stored, dict):
-                raw_key = stored.pop("api_key", "")
-                settings.update({k: v for k, v in stored.items() if v is not None})
-                settings["api_key"] = _load_api_key(raw_key)
-        except Exception as exc:
-            logging.getLogger(__name__).warning("Не удалось прочитать settings.json: %s", exc)
+    settings.update(_read_stored_settings())
 
     env = os.environ
     if env.get("GADGET_PROVIDER"):
@@ -290,10 +301,42 @@ def load_settings():
     return _sanitize(settings)
 
 
-def save_settings(settings):
-    """Сохраняет настройки в settings.json (атомарно) и возвращает итог."""
+def save_settings(settings, base=None):
+    """Сохраняет настройки в settings.json (атомарно) и возвращает итог.
+
+    Перед записью перечитывает ``settings.json`` с диска и не затирает ключи,
+    которых нет во входных данных (например, ``hook_textractor_*``,
+    поправленные вручную, пока лаунчер открыт).
+
+    ``base`` — снимок настроек, который лаунчер загрузил/сохранил последним.
+    Если передан, работает трёхсторонний merge: ключ, который вызывающий не
+    менял относительно ``base``, но который изменился на диске, сохраняется
+    с диска; изменённые вызывающим ключи побеждают. Без ``base`` — обычный
+    merge «диск + переданные ключи» (частичное сохранение).
+    """
     ensure_data_dir()
-    data = _sanitize(settings)
+    incoming = dict(settings or {})
+    disk = _read_stored_settings()
+    if base is not None:
+        baseline = _sanitize(base)
+        incoming_san = _sanitize(incoming)
+        merged = dict(disk)
+        for key, value in incoming_san.items():
+            if (
+                key in baseline
+                and incoming_san.get(key) == baseline.get(key)
+                and key in disk
+                and disk.get(key) != baseline.get(key)
+            ):
+                # Вызывающий этот ключ не менял, а на диске он другой —
+                # значит, его поправили снаружи: оставляем внешнее значение.
+                continue
+            merged[key] = value
+    else:
+        merged = dict(disk)
+        merged.update(incoming)
+
+    data = _sanitize(merged)
     data = _store_api_key(data)
 
     path = settings_path()
