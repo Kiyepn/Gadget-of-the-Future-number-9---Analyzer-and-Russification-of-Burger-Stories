@@ -1030,18 +1030,15 @@ class Win32ClipboardReaderTests(unittest.TestCase):
         self.assertIsInstance(reader.foreground_process(), str)
 
 
-# ============ доверие к процессам-хукерам (Textractor/LunaTranslator) ============
+# ============ доверие к процессам-хукерам (Textractor) ============
 
 class CaptureHelperTrustTests(ClipboardTestCase):
-    """Textractor/LunaTranslator кладут в буфер текст игры — им доверяем."""
+    """Textractor/TextractorCLI кладут в буфер текст игры — им доверяем."""
 
     def test_helper_processes_constant(self):
         for name in (
             "Textractor.exe",
             "TextractorCLI.exe",
-            "LunaTranslator.exe",
-            "LunaTranslator_admin.exe",
-            "LunaTranslator_debug.exe",
         ):
             self.assertIn(name, CAPTURE_HELPER_PROCESSES)
         self.assertEqual(
@@ -1049,22 +1046,19 @@ class CaptureHelperTrustTests(ClipboardTestCase):
             {
                 "textractor",
                 "textractorcli",
-                "lunatranslator",
-                "lunatranslator_admin",
-                "lunatranslator_debug",
             },
         )
 
     def test_target_game_accepts_helper_owner(self):
         reader = FakeReader(
-            sequence=1, text=None, owner="LunaTranslator.exe", foreground="chrome.exe"
+            sequence=1, text=None, owner="Textractor.exe", foreground="chrome.exe"
         )
         source, _, clock, _ = self.make_source(reader, target_process="Game.exe")
         source.start()
         clock.advance(100.0)  # вне окна доверия
 
         reader.copy(
-            "Реплика из игры.", owner="LunaTranslator.exe", foreground="chrome.exe"
+            "Реплика из игры.", owner="Textractor.exe", foreground="chrome.exe"
         )
         self.assertEqual(
             [event.text for event in source.poll()], ["Реплика из игры."]
@@ -1079,7 +1073,7 @@ class CaptureHelperTrustTests(ClipboardTestCase):
         clock.advance(100.0)
 
         reader.copy(
-            "Foreground helper.", owner="explorer.exe", foreground="LunaTranslator.exe"
+            "Foreground helper.", owner="explorer.exe", foreground="Textractor.exe"
         )
         self.assertEqual(
             [event.text for event in source.poll()], ["Foreground helper."]
@@ -1089,8 +1083,6 @@ class CaptureHelperTrustTests(ClipboardTestCase):
         for helper in (
             "Textractor.exe",
             "TextractorCLI.exe",
-            "LunaTranslator_admin.exe",
-            "LunaTranslator_debug.exe",
         ):
             with self.subTest(helper=helper):
                 reader = FakeReader(sequence=1, text=None)
@@ -1133,11 +1125,11 @@ class CaptureHelperTrustTests(ClipboardTestCase):
 
         # Свой процесс не принимается, даже если рядом helper.
         reader.copy(
-            "Own line.", owner="GadgetOfTheFuture.exe", foreground="LunaTranslator.exe"
+            "Own line.", owner="GadgetOfTheFuture.exe", foreground="Textractor.exe"
         )
         self.assertEqual(source.poll(), [])
         reader.copy(
-            "Own line 2.", owner="LunaTranslator.exe", foreground="GadgetOfTheFuture.exe"
+            "Own line 2.", owner="Textractor.exe", foreground="GadgetOfTheFuture.exe"
         )
         self.assertEqual(source.poll(), [])
         owns = [text for text in logger.messages("INFO") if "наш" in text]
@@ -1148,28 +1140,28 @@ class CaptureHelperTrustTests(ClipboardTestCase):
             sequence=1, text=None, owner="", foreground="Game.exe"
         )
         source, _, clock, _ = self.make_source(
-            reader, target_process="LunaTranslator.exe"
+            reader, target_process="Textractor.exe"
         )
         source.start()
         clock.advance(100.0)
 
-        reader.copy("Luna clipboard line.", owner="", foreground="Game.exe")
+        reader.copy("Textractor clipboard line.", owner="", foreground="Game.exe")
         self.assertEqual(
-            [event.text for event in source.poll()], ["Luna clipboard line."]
+            [event.text for event in source.poll()], ["Textractor clipboard line."]
         )
 
     def test_target_helper_accepts_helper_owner(self):
         reader = FakeReader(sequence=1, text=None)
         source, _, clock, _ = self.make_source(
-            reader, target_process="LunaTranslator.exe"
+            reader, target_process="Textractor.exe"
         )
         source.start()
         clock.advance(100.0)
 
         reader.copy(
-            "Luna line.", owner="lunatranslator.exe", foreground="Game.exe"
+            "Textractor line.", owner="textractor.exe", foreground="Game.exe"
         )
-        self.assertEqual([event.text for event in source.poll()], ["Luna line."])
+        self.assertEqual([event.text for event in source.poll()], ["Textractor line."])
         reader.copy(
             "Textractor line.", owner="Textractor.exe", foreground="Game.exe"
         )
@@ -1182,7 +1174,7 @@ class CaptureHelperTrustTests(ClipboardTestCase):
             sequence=1, text=None, owner="Chrome.exe", foreground="Game.exe"
         )
         source, _, clock, logger = self.make_source(
-            reader, target_process="LunaTranslator.exe"
+            reader, target_process="Textractor.exe"
         )
         source.start()
         clock.advance(100.0)
@@ -1202,7 +1194,7 @@ class CaptureHelperTrustTests(ClipboardTestCase):
         )
         source, _, clock, logger = self.make_source(
             reader,
-            target_process="LunaTranslator.exe",
+            target_process="Textractor.exe",
             own_processes=["GadgetOfTheFuture.exe"],
         )
         source.start()
@@ -1219,10 +1211,10 @@ class CaptureHelperTrustTests(ClipboardTestCase):
         )
         source.start()
 
-        reader.copy("Helper copy.", owner="LunaTranslator.exe", foreground="notepad.exe")
+        reader.copy("Helper copy.", owner="Textractor.exe", foreground="notepad.exe")
         self.assertEqual([event.text for event in source.poll()], ["Helper copy."])
         reader.copy(
-            "Own copy.", owner="GadgetOfTheFuture.exe", foreground="LunaTranslator.exe"
+            "Own copy.", owner="GadgetOfTheFuture.exe", foreground="Textractor.exe"
         )
         self.assertEqual(source.poll(), [])
 

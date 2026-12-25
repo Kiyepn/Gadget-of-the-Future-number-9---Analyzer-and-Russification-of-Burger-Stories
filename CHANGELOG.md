@@ -4,7 +4,7 @@
 
 Обновление в рамках v1.7.0 (без смены версии). Главное: нативные Win32-игры
 (Steins;Gate и др.) теперь можно переводить точным текстом через
-TextractorCLI или буфер LunaTranslator; Ren'Py-хук понимает выборы,
+TextractorCLI или буфер обмена; Ren'Py-хук понимает выборы,
 интерполяцию и диалоговые теги; авто-OCR не вызывает WinOCR на статичном
 кадре.
 
@@ -61,8 +61,8 @@ TextractorCLI или буфер LunaTranslator; Ren'Py-хук понимает �
 
 - **Игра для авто-OCR теперь обязательна.** `hook_screen_process` (новый ключ,
   по умолчанию `""`) — exe игры для не-Ren'Py игр; также используются
-  `hook_textractor_process` и не-helper `hook_clipboard_process` (LunaTranslator/
-  Textractor целью не считаются). Приоритет: Ren'Py-хук → `hook_screen_process`
+  `hook_textractor_process` и не-helper `hook_clipboard_process` (Textractor
+  целью не считается). Приоритет: Ren'Py-хук → `hook_screen_process`
   → `hook_textractor_process` → clipboard-target.
 - **Выбор области запоминает игру.** Пока лаунчер скрыт, `detect_game_target()`
   (через `foreground_game_info`) определяет активное окно-игру; результат
@@ -126,12 +126,11 @@ TextractorCLI или буфер LunaTranslator; Ren'Py-хук понимает �
   `hook_textractor_process`, `hook_textractor_pid`, `hook_textractor_hook`.
   CLI в архив не входит; DLL в игру не внедряются.
 - **Доверие clipboard к процессам-хукерам.** `CAPTURE_HELPER_PROCESSES`:
-  `Textractor.exe`, `TextractorCLI.exe`, `LunaTranslator.exe`,
-  `LunaTranslator_admin.exe`, `LunaTranslator_debug.exe`. Если задана цель-
-  игра, текст от LunaTranslator/Textractor принимается даже без фокуса на игре;
-  если цель — сам LunaTranslator/Textractor, принимается текст от helper'а
-  (или с пустым владельцем) при любом активном окне. Свои процессы по-прежнему
-  отклоняются.
+  `Textractor.exe`, `TextractorCLI.exe`. Если задана цель-игра, текст от
+  Textractor принимается даже без фокуса на игре; если цель — сам Textractor,
+  принимается текст от helper'а (или с пустым владельцем) при любом активном
+  окне. Свои процессы по-прежнему отклоняются. Интеграция с другими внешними
+  хук-переводчиками через буфер перенесена в 1.8.0 и в 1.7.0 отключена.
 - **Пропуск OCR на неизменном кадре** (`brain/hooks/screen.py`):
   `frame_signature()` (уменьшенная 32×32 grayscale-копия) и `frame_changed()`
   (средняя попиксельная разница > 1.5). Если кадр не изменился, WinOCR не
@@ -162,13 +161,16 @@ TextractorCLI или буфер LunaTranslator; Ren'Py-хук понимает �
   `resolve_textractor_exe()` (явный путь/папка, рядом с лаунчером, `data/`,
   `PATH`), информативные ошибки при отсутствии CLI/процесса.
 - `brain/settings.py` — новые ключи `hook_textractor_*` с валидацией.
-- `gui_launcher.py` — подсказка про LunaTranslator/TextractorCLI в карточке
-  захвата; подсказка буфера упоминает helper-процессы.
+- `gui_launcher.py` — подсказка про TextractorCLI/авто-OCR в карточке
+  захвата; подсказка буфера упоминает helper-процессы Textractor.
 - Версия остаётся **1.7.0**; `build.ps1` теперь берёт её из `brain/version.py`.
 - Документация: README, этот CHANGELOG, `docs/release-notes-1.7.0.md`,
   `docs/testing-v1.7.0.md`.
 
 ### Не входит в эту итерацию
+- Интеграция с внешними хук-переводчиками через буфер (кроме Textractor)
+  перенесена в 1.8.0; в 1.7.0 её код-заготовка закомментирована, активны
+  только Textractor.exe/TextractorCLI.exe.
 - Плагин RPG Maker MV/MZ и TyranoScript, HTTP-endpoint для
   XUnity.AutoTranslator/Unity, Frida-хук — база для них готова
   (`kind/engine/meta`, `local_server.py`), адаптеры следующие.

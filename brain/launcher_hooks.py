@@ -170,7 +170,7 @@ def clipboard_target_hint_text(target):
     target = str(target or "").strip()
     if target:
         return (
-            f"Защита: текст из процесса {target} или из Textractor/LunaTranslator "
+            f"Защита: текст из процесса {target} или из Textractor "
             f"(они могут копировать оригинал). Чужие данные игнорируются. "
             f"Чтобы игра копировала реплики, нажми в ней Shift+C один раз "
             f"(появится «Clipboard voicing enabled»)."

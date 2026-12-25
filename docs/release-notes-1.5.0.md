@@ -79,7 +79,7 @@
 ## Технические команды для публикации
 
 ```powershell
-cd C:\Users\Mr Kiyepon\Desktop\GadgetOfTheFuture
+cd <путь к папке GadgetOfTheFuture>
 git status                       # убедиться, что всё закоммичено
 git push -u origin feat/v1.5.0-beta-lightweight   # ветка (опционально)
 git tag v1.5.0

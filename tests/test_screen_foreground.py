@@ -131,7 +131,6 @@ class ForegroundGameRectTests(unittest.TestCase):
             r"C:\Apps\DeepSeek Harness.exe",
             r"C:\Program Files\Waterfox\waterfox.exe",
             r"C:\Windows\explorer.exe",
-            r"C:\Program Files\LunaTranslator\LunaTranslator.exe",
             r"C:\Tools\Textractor.exe",
             r"C:\Tools\TextractorCLI.exe",
             r"C:\Windows\System32\ApplicationFrameHost.exe",

@@ -22,7 +22,7 @@
 ## 1. Автотесты (2 минуты)
 
 ```powershell
-cd C:\Users\Mr Kiyepon\Desktop\GadgetOfTheFuture
+cd <путь к папке GadgetOfTheFuture>
 python -m unittest discover -s tests -v
 ```
 
@@ -46,7 +46,7 @@ python -m unittest tests.test_win_ocr -v
 ## 2. Сборка (2 минуты)
 
 ```powershell
-cd C:\Users\Mr Kiyepon\Desktop\GadgetOfTheFuture
+cd <путь к папке GadgetOfTheFuture>
 build.bat
 ```
 

@@ -85,7 +85,7 @@ python -m unittest discover -s tests -v
 ### Сборка v1.7.0 и замороженный exe
 - `build.bat` → `BUILD_EXIT=0`: `dist\GadgetOfTheFuture\GadgetOfTheFuture.exe`,
   `dist\GadgetOfTheFuture-v1.7.0.zip` (23.63 МБ), `.sha256`
-  `0c91857f934f7e4d361bcab9a267894507fc60f169bca343e9e7aea1c6417a29`.
+  `39426d2718eeacdb1827170b936c816180c49875f91eefbc419be97007d2969e`.
   `winrt` на месте, `torch`/`easyocr` отсутствуют.
 - В ZIP нет `settings.json`, `memory.json`, `characters.json`, `glossary.json`,
   `gadget.log`, `renpy_hook.json` — внутри одна папка `GadgetOfTheFuture/`:
@@ -288,7 +288,7 @@ UI уточнён: кнопка «Установить Ren'Py-хук…», по�
 полный прогон — **1110 тестов, OK**.
 
 ### Исправления после код-ревью (25.12.2026)
-Полный прогон после всех изменений: **1110 тестов, OK** (46.6 с; было 813).
+Полный прогон после всех изменений: **1110 тестов, OK** (47.1 с; было 813).
 Добавлено 103 теста.
 
 1. **Оффлайн-пауза DuckDuckGo.** `OfflinePauseTests` (11 тестов):
@@ -330,8 +330,8 @@ UI уточнён: кнопка «Установить Ren'Py-хук…», по�
    `requirements-easyocr.txt` с `numpy`; `test_packaging.py` — 5 тестов, OK.
    `build.bat` → `BUILD_EXIT=0`, в финальном сообщении
    `dist\GadgetOfTheFuture\data\ (пустая)`, `.gitkeep` в ZIP нет.
-   ZIP: 1153 записи, `testzip() == None`, 24 773 634 байт (23.63 МБ), SHA256
-   `0c91857f934f7e4d361bcab9a267894507fc60f169bca343e9e7aea1c6417a29`.
+   ZIP: 1153 записи, `testzip() == None`, 24 774 048 байт (23.63 МБ), SHA256
+   `39426d2718eeacdb1827170b936c816180c49875f91eefbc419be97007d2969e`.
 
 ## Ручной чек-лист перед публикацией
 
@@ -411,7 +411,7 @@ UI уточнён: кнопка «Установить Ren'Py-хук…», по�
 
 ## TextractorCLI, выборы, kind/engine/meta, OCR-кадр (обновление v1.7.0)
 
-Дата прогона: 25.12.2026. Репозиторий: `C:\Users\Mr Kiyepon\Desktop\GadgetOfTheFuture`.
+Дата прогона: 25.12.2026. Репозиторий: локальная копия проекта `GadgetOfTheFuture`.
 
 ## Автотесты
 
@@ -420,14 +420,14 @@ python -m unittest discover -s tests -v
 ```
 
 Ожидаемый результат: **1110 тестов, OK** (было 1085; +25).
-Последний полный прогон: `Ran 1110 tests in 46.602s — OK`.
+Последний полный прогон: `Ran 1110 tests in 47.137s — OK`.
 
 | Набор | Тестов | Что проверяет |
 | --- | ---: | --- |
 | `test_hook_kinds.py` (новый) | 19 | `TextEvent.kind/engine/meta`, `with_text`, `normalize_kind`; choice обходит UI/min_chars/own-UI, но не русский; `kind` в ключе дедупликации; выбор/наррация не схлопываются с репликой; маршрутизация main: choice/narration не запускают лор, choice не пишет память; промпт choice; настройки `hook_textractor_*` |
 | `test_local_server.py` (новый) | 23 | `LocalJsonHookServer`: loopback, токен, hello/ack, очередь, лимиты; `kind`, `engine`, `meta` (санитайз, ограничения, неизвестный kind → dialogue); старый протокол; `RenpyHookServer` как совместимый наследник |
 | `test_hook_textractor.py` (новый) | 50 | `parse_textractor_line` (meta, hex PID, Unicode/японский, без meta, мусор, обрезка); `parse_tasklist_csv`/`find_pid_by_exe`; `TextractorSource` на fake-CLI: attach/detach, PID/finder/process, маска hook, очередь, reset, EOF, stop, ошибки exe/PID/popen/pipe |
-| `test_hook_clipboard.py` | 63 | прежние 52 + 11 на helper-trust: Luna/Textractor при цели-игре; цель-helper с пустым/helper-владельцем; чужой владелец/свои процессы отклоняются |
+| `test_hook_clipboard.py` | 63 | прежние 52 + 11 на helper-trust Textractor/TextractorCLI при цели-игре; цель-helper с пустым/helper-владельцем; чужой владелец/свои процессы отклоняются |
 | `test_hook_renpy.py` | 121 | прежние + выборы `display_menu`, интерполяция, `{w}/{p}/{nw}/{fast}/{done}`, `engine/kind/meta`, fake-execution мода; серверные поля |
 | `test_hook_runtime.py` | 23 | прежние + сборка `TextractorSource` по настройкам, путь/папка exe, отсутствие CLI/процесса, порядок источников |
 | `test_hook_screen.py` | 91 | прежние + frame signature/changed, пропуск OCR на том же кадре, шум не запускает OCR, `reset`/ошибка OCR/смена кадра |
@@ -499,19 +499,17 @@ python -m unittest tests.test_hook_kinds tests.test_hook_runtime tests.test_hook
   проверен на настоящей сборке CLI. Если формат строк другой, нужен лог
   `[Hook:textractor]` / консоли.
 
-### LunaTranslator / clipboard
+### Textractor / clipboard
 
-- В `Downloads\LunaTranslator_x64_v12.1.4.4` найдены `LunaTranslator.exe`,
-  `LunaHook*.dll` и `textio/textoutput/clipboard.py`; в
-  `userconfig/config.json` сейчас `"textoutputer": {"clipboard": {"use": false,
-  "origin": true, "trans": false}}`. Для работы: включить `use: true`
-  (вывод оригинала в буфер).
 - Юнит-тесты helper-trust подтверждают: цель-игра + owner/foreground
-  `LunaTranslator.exe` → accept; цель `LunaTranslator.exe` + owner пуст/helper
+  `Textractor.exe` → accept; цель `Textractor.exe` + owner пуст/helper
   + foreground `Game.exe` → accept; чужой owner → reject; свои процессы →
   reject.
-- Живой прогон LunaTranslator + Steins;Gate не выполнялся (не запускались
-  пользовательские приложения/игра).
+- В 1.7.0 helper-trust активен только для `Textractor.exe`/`TextractorCLI.exe`.
+  Интеграция с другими внешними хук-переводчиками через буфер перенесена в
+  1.8.0; код-заготовка в `CAPTURE_HELPER_PROCESSES` закомментирована.
+- Живой прогон TextractorCLI + Steins;Gate не выполнялся (CLI/игра не
+  запускались).
 
 ### Авто-OCR: frame skip
 
@@ -525,9 +523,9 @@ python -m unittest tests.test_hook_kinds tests.test_hook_runtime tests.test_hook
 
 - `build.bat` → `BUILD_EXIT=0`.
 - `dist\GadgetOfTheFuture\GadgetOfTheFuture.exe` (v1.7.0, Lightweight).
-- `dist\GadgetOfTheFuture-v1.7.0.zip` — **24 773 634 байт (23.63 МБ)**, 1153
+- `dist\GadgetOfTheFuture-v1.7.0.zip` — **24 774 048 байт (23.63 МБ)**, 1153
   записи, `testzip() == None`, одна папка `GadgetOfTheFuture/`, пустая `data/`.
-- SHA-256: `0c91857f934f7e4d361bcab9a267894507fc60f169bca343e9e7aea1c6417a29`
+- SHA-256: `39426d2718eeacdb1827170b936c816180c49875f91eefbc419be97007d2969e`
   (совпадает с `.sha256`).
 - В `build\GadgetOfTheFuture\Analysis-00.toc` есть `brain.hooks.local_server`,
   `brain.hooks.textractor`; новых missing-module предупреждений нет.
@@ -552,16 +550,16 @@ python -m unittest tests.test_hook_kinds tests.test_hook_runtime tests.test_hook
    `hook_textractor_process=Game.exe`, проверить, что строки и H-коды
    соответствуют парсеру; при необходимости добавить/поправить фильтр
    служебных строк.
-3. LunaTranslator: включить вывод оригинала в буфер и проверить цепочку
-   `LunaTranslator → буфер → гаджет` на Steins;Gate.
-4. RPG Maker MV/MZ-плагин, TyranoScript, XUnity HTTP-endpoint —
-   после подтверждения первых трёх пунктов.
+3. RPG Maker MV/MZ-плагин, TyranoScript, XUnity HTTP-endpoint —
+   после подтверждения первых двух пунктов.
+4. Интеграция с внешними хук-переводчиками через буфер (кроме Textractor)
+   — перенесена в 1.8.0.
 
 ---
 
 ## Исправления после повторного код-ревью (v1.7.0)
 
-Полный прогон после всех изменений: **1110 тестов, OK** (46.602 с; было 1085;
+Полный прогон после всех изменений: **1110 тестов, OK** (47.137 с; было 1085;
 +25 — `test_screen_foreground.py` (14), runtime (5), launcher/selector/settings
 (по 1), `test_hook_integration.py` (3 — старый скриншот в буфере)).
 Целевые прогоны:
@@ -611,9 +609,9 @@ python -m unittest tests.test_hook_kinds tests.test_hook_runtime tests.test_hook
     packaging/доках нет нумерации 1.8; README ссылается на ZIP v1.7.0.
 
 Сборка после исправлений: `build.bat` → `BUILD_EXIT=0`; ZIP
-`dist\GadgetOfTheFuture-v1.7.0.zip` — 24 773 634 байт (23.63 МБ), 1153 записи,
+`dist\GadgetOfTheFuture-v1.7.0.zip` — 24 774 048 байт (23.63 МБ), 1153 записи,
 `testzip() == None`, SHA-256
-`0c91857f934f7e4d361bcab9a267894507fc60f169bca343e9e7aea1c6417a29`;
+`39426d2718eeacdb1827170b936c816180c49875f91eefbc419be97007d2969e`;
 в `Analysis-00.toc` есть `brain.text_utils` и `brain.translation_result` (а также
 `local_server`/`textractor`). Устаревший архив с нумерацией 1.8 удалён.
 
@@ -636,7 +634,7 @@ python -m unittest tests.test_hook_kinds tests.test_hook_runtime tests.test_hook
 
 1. `hook_screen_process` — новый ключ (по умолчанию `""`), санитайз ≤120
    символов; используется также `hook_textractor_process` и не-helper
-   `hook_clipboard_process`; LunaTranslator/Textractor целью не считаются.
+   `hook_clipboard_process`; Textractor целью не считается.
 2. `region_select.detect_game_target()` до создания окна выбора опрашивает
    `foreground_game_info()` (лаунчер скрыт); `target_exe`/`target_title`
    пишутся в JSON; `parse_result` по-прежнему возвращает только регион.
@@ -648,8 +646,8 @@ python -m unittest tests.test_hook_kinds tests.test_hook_runtime tests.test_hook
    (раньше при отсутствии окна возвращал True — OCR читал рабочий стол).
 5. `foreground_game_info`/`foreground_game_rect`: активное окно-игра
    определяется по exe; лаунчер/оверлей, DSH, браузеры, мессенджеры
-   (включая AyuGram), explorer, панель задач, PowerToys/CmdPal, LunaTranslator,
-   Textractor и т.п. отвергаются; `GetForegroundWindow` добавлен в прототипы.
+   (включая AyuGram), explorer, панель задач, PowerToys/CmdPal, Textractor
+   и т.п. отвергаются; `GetForegroundWindow` добавлен в прототипы.
 6. Пользовательские настройки `dist\...\data\settings.json`: добавлено
    `"hook_screen_process": "Game.exe"` (регион сохранён).
 7. Старый скриншот в буфере (например, копия из DSH) больше не OCR-ится при
@@ -669,9 +667,9 @@ foreground-игры, отказы для лаунчера/DSH/браузеров
 `_capture_loop` тоже не OCR-ит старый снимок.
 
 Сборка после исправления: `build.bat` → `BUILD_EXIT=0`;
-`dist\GadgetOfTheFuture-v1.7.0.zip` — 24 773 634 байт (23.63 МБ), 1153 записи,
+`dist\GadgetOfTheFuture-v1.7.0.zip` — 24 774 048 байт (23.63 МБ), 1153 записи,
 `testzip() == None`, SHA-256
-`0c91857f934f7e4d361bcab9a267894507fc60f169bca343e9e7aea1c6417a29`.
+`39426d2718eeacdb1827170b936c816180c49875f91eefbc419be97007d2969e`.
 `packaging/README-USER.txt` в ZIP содержит новые инструкции про цель
 авто-OCR. Живой смоук после пересборки (игра закрыта, цель `Game.exe`, старый
 скриншот DSH лежал в буфере): в `gadget.log` нет `OCR:`/`Перевод:`, есть

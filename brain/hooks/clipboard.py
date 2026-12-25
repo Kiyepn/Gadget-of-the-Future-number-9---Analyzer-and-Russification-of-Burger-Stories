@@ -13,11 +13,11 @@ Ctrl+C в игре кладут текущую реплику в буфер об
     то, что лежало в буфере до включения;
   * при заданном ``target_process`` отдаёт текст, если владелец буфера или
     активное окно — процесс игры, а также если текст положил процесс-хукер
-    (Textractor/TextractorCLI/LunaTranslator* — см.
-    ``CAPTURE_HELPER_PROCESSES``), даже когда фокус не на игре; короткое
+    (Textractor/TextractorCLI — см. ``CAPTURE_HELPER_PROCESSES``), даже когда
+    фокус не на игре; короткое
     «окно доверия» покрывает медленный опрос и неизвестного владельца;
-  * если ``target_process`` сам является процессом-хукером (LunaTranslator.exe,
-    Textractor.exe), текст принимается, когда владелец буфера — хукер или
+  * если ``target_process`` сам является процессом-хукером (Textractor.exe /
+    TextractorCLI.exe), текст принимается, когда владелец буфера — хукер или
     неизвестен (``""``), даже если активное окно — игра; чужой не-helper
     владелец отклоняется;
   * без ``target_process`` принимает текст от любых процессов, кроме наших
@@ -54,9 +54,11 @@ CF_UNICODETEXT = 13
 CAPTURE_HELPER_PROCESSES = (
     "Textractor.exe",
     "TextractorCLI.exe",
-    "LunaTranslator.exe",
-    "LunaTranslator_admin.exe",
-    "LunaTranslator_debug.exe",
+    # 1.8.0: интеграция с LunaTranslator перенесена в 1.8.0 и отключена в
+    # 1.7.0. Раскомментировать вместе с тестами и подсказками в 1.8.0.
+    # "LunaTranslator.exe",
+    # "LunaTranslator_admin.exe",
+    # "LunaTranslator_debug.exe",
 )
 
 _PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
@@ -371,7 +373,7 @@ class ClipboardSource(TextSource):
       * ``target_process`` задан — принимаем, только если владелец буфера или
         активное окно совпадает с целью (с учётом ``grace_seconds``), либо
         владелец/активное окно — процесс-хукер из
-        ``CAPTURE_HELPER_PROCESSES`` (Textractor/LunaTranslator); свои
+        ``CAPTURE_HELPER_PROCESSES`` (Textractor); свои
         процессы отклоняются всегда;
       * ``target_process`` сам является процессом-хукером — принимаем, если
         владелец буфера — хукер или неизвестен (``""``), даже когда активное
@@ -604,7 +606,7 @@ class ClipboardSource(TextSource):
 
         if target:
             if target_is_helper:
-                # Цель — сам хукер (LunaTranslator.exe/Textractor.exe): решает
+                # Цель — сам хукер (Textractor.exe/TextractorCLI.exe): решает
                 # владелец буфера. Свой процесс не принимаем никогда.
                 if owner_key in own or foreground_key in own:
                     self._log_own_rejected(owner, foreground, now)
@@ -624,7 +626,7 @@ class ClipboardSource(TextSource):
             if owner_key in own or foreground_key in own:
                 self._log_own_rejected(owner, foreground, now)
                 return False
-            # Textractor/TextractorCLI/LunaTranslator — штатные хукеры: они
+            # Textractor/TextractorCLI — штатные хукеры: они
             # кладут в буфер текст игры, даже если фокус остался на них.
             if owner_key in helper or foreground_key in helper:
                 return True
@@ -740,7 +742,7 @@ class ClipboardSource(TextSource):
                 )
             return (
                 f"только из «{self._target_process}» (владелец буфера или активное "
-                f"окно, а также Textractor/LunaTranslator; "
+                f"окно, а также Textractor; "
                 f"окно доверия {self._grace_seconds:g} с)"
             )
         own = ", ".join(self._own_processes) if self._own_processes else "список пуст"
@@ -755,7 +757,7 @@ class ClipboardSource(TextSource):
                 )
             return (
                 f"{self.name}: только из «{self._target_process}» "
-                f"(или Textractor/LunaTranslator; окно доверия {self._grace_seconds:g} с)"
+                f"(или Textractor; окно доверия {self._grace_seconds:g} с)"
             )
         own = ", ".join(self._own_processes) if self._own_processes else "—"
         return f"{self.name}: все приложения, кроме своих ({own})"

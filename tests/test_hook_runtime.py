@@ -341,11 +341,11 @@ class RuntimeBuildTests(unittest.TestCase):
         self.assertEqual(screen.region_provider(), (100, 800, 1000, 200))
 
     def test_clipboard_helper_target_is_not_a_game_exe(self):
-        """LunaTranslator.exe в clipboard-target — не игра и не цель OCR."""
+        """Textractor.exe в clipboard-target — не игра и не цель OCR."""
         settings = {
             "hook_screen_enabled": True,
             "hook_screen_region": [100, 800, 1000, 300],
-            "hook_clipboard_process": "LunaTranslator.exe",
+            "hook_clipboard_process": "Textractor.exe",
         }
         runtime = self._build(settings, state=None)
         self.assertEqual(runtime.manager.sources, [])

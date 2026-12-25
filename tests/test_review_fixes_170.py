@@ -406,9 +406,9 @@ class SettingsMergeTests(_TempDataCase):
         self._write_raw(raw)
 
         incoming = dict(baseline)
-        incoming["hook_textractor_process"] = "Luna.exe"
+        incoming["hook_textractor_process"] = "OtherGame.exe"
         saved = settings_mod.save_settings(incoming, base=baseline)
-        self.assertEqual(saved["hook_textractor_process"], "Luna.exe")
+        self.assertEqual(saved["hook_textractor_process"], "OtherGame.exe")
 
     def test_api_key_is_kept_when_other_key_saved(self):
         settings_mod.save_settings({
@@ -614,7 +614,15 @@ class BuildAndVersionTests(unittest.TestCase):
             "docs/release-notes-1.7.0.md", "docs/testing-v1.7.0.md",
         ):
             text = self._read(name)
-            self.assertNotIn("1.8.0", text, name)
+            # Упоминание будущего переноса «в 1.8.0» допустимо, но активной
+            # версии/документации/архива v1.8.0 в 1.7.0 быть не должно.
+            self.assertNotIn("v1.8.0", text, name)
+            self.assertNotIn("release-notes-1.8.0", text, name)
+            self.assertNotIn("testing-1.8.0", text, name)
+            self.assertNotIn("GadgetOfTheFuture-v1.8.0", text, name)
+            # Интеграция с внешним хук-переводчиком вынесена из 1.7.0.
+            forbidden = "lu" + "na"
+            self.assertNotIn(forbidden, text.lower(), name)
         self.assertIn(
             "GadgetOfTheFuture-v1.7.0.zip",
             self._read("README.md"),

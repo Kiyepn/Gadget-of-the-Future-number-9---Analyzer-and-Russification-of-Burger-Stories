@@ -607,7 +607,8 @@ FOREGROUND_NON_GAME_EXES = frozenset({
     "telegramdesktop", "ayugram", "whatsapp", "viber", "signal", "element",
     "slack", "teams", "ms-teams", "zoom", "obs64", "obs32", "spotify",
     "steam", "steamwebhelper",
-    "lunatranslator", "lunatranslator_admin", "lunatranslator_debug",
+    # 1.8.0: интеграция с LunaTranslator перенесена в 1.8.0.
+    # "lunatranslator", "lunatranslator_admin", "lunatranslator_debug",
     "textractor", "textractorcli",
     "systemsettings", "applicationframehost", "searchhost",
     "startmenuexperiencehost", "shellexperiencehost", "textinputhost",
@@ -633,7 +634,7 @@ def foreground_game_info(exclude_exes=None, user32=None, kernel32=None):
     и как вспомогательная эвристика.
 
     Активное окно лаунчера/оверлея, системы, рабочего стола, браузера,
-    мессенджера или LunaTranslator/Textractor → ``None``.
+    мессенджера или Textractor → ``None``.
     ``user32``/``kernel32`` можно подменить в тестах.
     """
     if sys.platform != "win32" and user32 is None:

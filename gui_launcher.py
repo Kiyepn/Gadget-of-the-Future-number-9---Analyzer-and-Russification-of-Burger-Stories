@@ -178,7 +178,7 @@ CAPTURE_MODE_KEYS = {v: k for k, v in CAPTURE_MODE_LABELS.items()}
 CAPTURE_HINTS = {
     "hook": (
         "Хуки сами подхватывают текст: Ren'Py-мод (только для Ren'Py 7/8), буфер "
-        "обмена (Ren'Py Shift+C; LunaTranslator/Textractor — оригинал) или "
+        "обмена (Ren'Py Shift+C; TextractorCLI — оригинал) или "
         "авто-OCR области (для любой игры). "
         "Win+Shift+S остаётся запасным вариантом."
     ),
@@ -195,12 +195,12 @@ HOOK_SCOPE_HINT = (
     "он работает с любой игрой и может показывать перевод поверх текста."
 )
 
-#: Нативные Win32-игры (Steins;Gate и др.): два готовых пути без Ren'Py-мода.
+#: Нативные Win32-игры (Steins;Gate и др.): авто-OCR или TextractorCLI.
 NATIVE_HOOK_HINT = (
-    "Нативные игры (Steins;Gate, Kirikiri, SiglusEngine и др.): в LunaTranslator "
-    "включи вывод исходного текста в буфер обмена и отметь «Ловить текст из "
-    "буфера» ниже — либо настрой TextractorCLI (hook_textractor_* в settings.json, "
-    "см. README). Это даёт точный текст без OCR."
+    "Нативные игры (Steins;Gate, Kirikiri, SiglusEngine и др.): используй "
+    "авто-OCR области (работает с любой игрой) либо настрой TextractorCLI "
+    "(hook_textractor_* в settings.json, см. README). Это даёт точный текст "
+    "без OCR."
 )
 
 

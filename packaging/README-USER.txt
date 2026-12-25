@@ -72,20 +72,13 @@ Ren'Py-хук, принимается только текст от процес�
 и переводчик) отклоняются; ссылки, код и русский текст не переводятся.
 
 
-Нативные игры: LunaTranslator и TextractorCLI (v1.7.0)
+Нативные игры: TextractorCLI (v1.7.0)
 -------------------------------------------------------
 Ren'Py-хук по-прежнему только для Ren'Py 7/8. Для Steins;Gate (Steam,
 MAGES. engine), Kirikiri, SiglusEngine и других нативных Win32-игр есть два
-пути получить точный текст без OCR:
+пути без OCR: авто-OCR области (раздел ниже) или TextractorCLI как источник.
 
-1) LunaTranslator -> буфер обмена (проще всего).
-   Включи в LunaTranslator вывод ИСХОДНОГО текста в буфер (не перевода) и в
-   гаджете отметь «Ловить текст из буфера обмена». Гаджет доверяет процессам
-   LunaTranslator.exe / LunaTranslator_admin.exe / LunaTranslator_debug.exe,
-   Textractor.exe / TextractorCLI.exe: текст принимается, даже если цель
-   защиты — процесс игры или цель не задана.
-
-2) TextractorCLI как отдельный источник (для продвинутых).
+TextractorCLI как отдельный источник (для продвинутых).
    Скачай Textractor (Artikash/Textractor), положи TextractorCLI.exe рядом с
    GadgetOfTheFuture.exe или укажи путь. В data/settings.json:
      "hook_textractor_enabled": true,
@@ -98,6 +91,8 @@ MAGES. engine), Kirikiri, SiglusEngine и других нативных Win32-и
    hook_textractor_hook — необязательная маска H-кода (например, HSN-*); пусто —
    все хуки. Гаджет не внедряет DLL: он только запускает TextractorCLI и читает
    его stdout. TextractorCLI в архив не входит, права администратора не нужны.
+   Буфер обмена: гаджет принимает оригинал от Textractor.exe/TextractorCLI.exe
+   даже при заданной цели-игре; цель можно не указывать.
 
 
 Авто-OCR области (для игр без хука)

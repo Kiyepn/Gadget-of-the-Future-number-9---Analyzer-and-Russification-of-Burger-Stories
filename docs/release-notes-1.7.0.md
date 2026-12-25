@@ -210,7 +210,7 @@ Windows OCR на статичном кадре периодически выда
 - Собранный exe v1.7.0 (пересобран после код-ревью): лаунчер открывается и
   закрывается штатно (заголовок «Гаджет Будущего — лаунчер v1.7.0», exit 0);
   ZIP чистый (без данных пользователя), 23.63 МБ, SHA256
-  `0c91857f934f7e4d361bcab9a267894507fc60f169bca343e9e7aea1c6417a29`.
+  `39426d2718eeacdb1827170b936c816180c49875f91eefbc419be97007d2969e`.
 - Windows 11, RTX 3050 8 ГБ.
 
 ## Известные ограничения
@@ -231,11 +231,11 @@ Windows OCR на статичном кадре периодически выда
 
 Промежуточный релиз после код-ревью v1.7.0. Главное: нативные Win32-игры
 (Steins;Gate и другие) теперь можно переводить точным текстом через
-TextractorCLI или через буфер LunaTranslator; Ren'Py-хук понимает выборы,
+TextractorCLI; Ren'Py-хук понимает выборы,
 интерполяцию и диалоговые теги; авто-OCR не вызывает WinOCR на статичном кадре.
 Версия: **1.7.0** (без смены версии).
 
-## 1. TextractorCLI и LunaTranslator (нативные Win32-игры)
+## 1. TextractorCLI (нативные Win32-игры)
 
 - `brain/hooks/textractor.py`: новый `TextSource` поверх `TextractorCLI.exe`.
   Запускает CLI, пишет `attach -P<pid>`, читает UTF-16-LE stdout, разбирает
@@ -255,15 +255,13 @@ TextractorCLI или через буфер LunaTranslator; Ren'Py-хук пон�
   `hook_textractor_path` — путь к `TextractorCLI.exe` или папке (пусто — поиск
   рядом с лаунчером, в `data/` и `PATH`). Для Steins;Gate Steam процесс —
   `Game.exe`. `hook_textractor_hook` — необязательный фильтр; пусто — все хуки.
-- **LunaTranslator через буфер (проще):** включи в LunaTranslator вывод
-  *исходного* текста в буфер обмена и в гаджете чекбокс «Ловить текст из
-  буфера обмена». `clipboard.py` теперь доверяет `LunaTranslator.exe`,
-  `LunaTranslator_admin.exe`, `LunaTranslator_debug.exe`, `Textractor.exe`,
+- **Буфер обмена для Textractor:** `clipboard.py` доверяет `Textractor.exe` и
   `TextractorCLI.exe` — даже если цель защиты задана как exe игры и фокус не на
-  игре. При цели = самому LunaTranslator принимается текст от helper'а или с
-  пустым владельцем. Свои процессы по-прежнему отклоняются.
-- TextractorCLI в архив не входит (сторонний GPL-проект); LunaTranslator уже
-  установлен у пользователя в `Downloads\LunaTranslator_x64_v12.1.4.4`.
+  игре. При цели = самому Textractor принимается текст от helper'а или с
+  пустым владельцем. Свои процессы по-прежнему отклоняются. Интеграция с
+  другими внешними хук-переводчиками через буфер перенесена в 1.8.0 и в 1.7.0
+  отключена (код-заготовка закомментирована).
+- TextractorCLI в архив не входит (сторонний GPL-проект).
 - Живого прогона с реальным TextractorCLI/Steins;Gate не было (CLI в окружении
   отсутствует): протокол проверен тестами и fake-CLI.
 
@@ -317,9 +315,9 @@ TextractorCLI или через буфер LunaTranslator; Ren'Py-хук пон�
 
 - Полный прогон: **1110 тестов, OK** (было 1085; +25).
 - Сборка: `build.bat` → `BUILD_EXIT=0`; `dist\GadgetOfTheFuture\GadgetOfTheFuture.exe`.
-- ZIP: `dist\GadgetOfTheFuture-v1.7.0.zip`, **23.63 МБ** (24 773 634 байт),
+- ZIP: `dist\GadgetOfTheFuture-v1.7.0.zip`, **23.63 МБ** (24 774 048 байт),
   1153 записи, `testzip() == None`, без данных пользователя.
-  SHA-256: `0c91857f934f7e4d361bcab9a267894507fc60f169bca343e9e7aea1c6417a29`.
+  SHA-256: `39426d2718eeacdb1827170b936c816180c49875f91eefbc419be97007d2969e`.
 - Замороженный лаунчер v1.7.0 открылся (заголовок «Гаджет Будущего — лаунчер
   v1.7.0») и закрылся штатно, exit 0, пустой stderr.
 - В `Analysis-00.toc` присутствуют `brain.hooks.local_server` и
@@ -358,9 +356,9 @@ TextractorCLI или через буфер LunaTranslator; Ren'Py-хук пон�
 - **Лор:** рассказчик «Я» исключён из `Character Lore`.
 - **Тесты:** 1110, OK (было 1085; +25; новые `test_review_fixes_170.py` (38)
   и `test_screen_foreground.py` (14)).
-- **Сборка:** `dist\GadgetOfTheFuture-v1.7.0.zip` — 24 773 634 байт (23.63 МБ),
+- **Сборка:** `dist\GadgetOfTheFuture-v1.7.0.zip` — 24 774 048 байт (23.63 МБ),
   1153 записи, `testzip() == None`, SHA-256
-  `0c91857f934f7e4d361bcab9a267894507fc60f169bca343e9e7aea1c6417a29`.
+  `39426d2718eeacdb1827170b936c816180c49875f91eefbc419be97007d2969e`.
 - **Не входит (следующий шаг):** разделение потока опроса и потока перевода
   (F8/F9 и быстрые реплики); RPG Maker/Unity-адаптеры; живой прогон
   TextractorCLI/Ren'Py.
@@ -380,8 +378,7 @@ Ren'Py-хук не был установлен, `hook_screen_process` отсут
 
 - **Авто-OCR работает только по окну известной игры.** Цель — Ren'Py-хук,
   `hook_screen_process` (новый ключ настроек, exe игры), `hook_textractor_process`
-  или не-helper `hook_clipboard_process` (LunaTranslator/Textractor целью не
-  считаются). Область обрезается окном игры; если окно не найдено, свёрнуто или
+  или не-helper `hook_clipboard_process` (Textractor целью не считается). Область обрезается окном игры; если окно не найдено, свёрнуто или
   перекрыто — кадр пропускается, а не читается рабочий стол/чат.
 - **Выбор области запоминает игру.** Лаунчер скрыт на время выбора; окно выбора
   определяет активное окно-игру (`detect_game_target` / `foreground_game_info`)
@@ -408,5 +405,5 @@ Ren'Py-хук не был установлен, `hook_screen_process` отсут
 - **Тесты:** 1110, OK (+25: `test_screen_foreground.py` — 14, runtime — 5,
   settings — 1, launcher — 1, selector — 1, `test_hook_integration.py` — 3).
   Сборка —
-  `GadgetOfTheFuture-v1.7.0.zip` 24 773 634 байт (23.63 МБ), 1153 записи,
-  SHA-256 `0c91857f934f7e4d361bcab9a267894507fc60f169bca343e9e7aea1c6417a29`.
+  `GadgetOfTheFuture-v1.7.0.zip` 24 774 048 байт (23.63 МБ), 1153 записи,
+  SHA-256 `39426d2718eeacdb1827170b936c816180c49875f91eefbc419be97007d2969e`.

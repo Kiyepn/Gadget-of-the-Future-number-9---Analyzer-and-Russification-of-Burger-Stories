@@ -15,7 +15,7 @@
      `hook_textractor_*` в `settings.json` (см. ниже);
    * **буфер обмена** — если включить его явно, гаджет ловит текст, который игра
      копирует сама (в Ren'Py — режим clipboard voicing, `Shift+C`), а также
-     оригинал, который кладут в буфер **LunaTranslator** или **Textractor**;
+     оригинал, который кладёт в буфер **Textractor**;
    * **авто-OCR области** — гаджет сам периодически снимает выбранную область
      экрана и распознаёт текст (подходит для игр без хука, включая Unity).
 2. **Win+Shift+S.** Классический способ: выделяешь область с текстом, а
@@ -175,25 +175,13 @@ MAGES. engine (`Game.exe`, `USRDIR`, `.mpk`, LanguageBarrier), а не Ren'Py �
   `meta` с безопасными ограничениями; старый протокол без них работает.
   Новые движки (RPG Maker/Unity) можно подключать к этому же серверу.
 
-#### TextractorCLI и LunaTranslator: нативные игры (v1.7.0)
+#### TextractorCLI: нативные игры (v1.7.0)
 Для **Steins;Gate** (Steam, MAGES. engine), Kirikiri, SiglusEngine, BGI и
-других нативных Win32-игр Ren'Py-хук не подходит, но теперь есть два пути
-получить точный текст без OCR.
+других нативных Win32-игр Ren'Py-хук не подходит; есть два пути получить
+точный текст без OCR: авто-OCR области (раздел ниже) или TextractorCLI как
+источник.
 
-**Путь 1 — LunaTranslator через буфер обмена (проще всего).**
-1. В LunaTranslator включи вывод **исходного** текста в буфер обмена (не
-   перевода). В `userconfig/config.json` это соответствует
-   `"textoutputer": {"clipboard": {"use": true, "origin": true, "trans": false}}`;
-   перезапусти LunaTranslator.
-2. В лаунчере гаджета отметь **«Ловить текст из буфера обмена»**.
-3. Запусти игру и хук в LunaTranslator. Гаджет принимает текст от
-   `LunaTranslator.exe` (а также `LunaTranslator_admin.exe`,
-   `Textractor.exe`/`TextractorCLI.exe`) даже при заданной цели-игре и даже
-   когда фокус не на игре. Свои процессы гаджета по-прежнему игнорируются.
-   Цель защиты (`hook_clipboard_process`) можно оставить пустой или указать
-   `LunaTranslator.exe`.
-
-**Путь 2 — TextractorCLI как источник.**
+**TextractorCLI как источник.**
 1. Скачай Textractor (Artikash/Textractor, релизы) и положи `TextractorCLI.exe`
    рядом с `GadgetOfTheFuture.exe` (или укажи путь в настройке). В архив гаджета
    сторонний CLI не входит.
@@ -216,6 +204,11 @@ MAGES. engine (`Game.exe`, `USRDIR`, `.mpk`, LanguageBarrier), а не Ren'Py �
    `[Hook:textractor] Текст: …`; реплики с `kind="dialogue"` идут в память и
    лор, как из Ren'Py-хука. Гаджет только запускает CLI и читает его stdout —
    DLL в игру не внедряются, права администратора не нужны.
+
+**Буфер обмена.** Гаджет принимает оригинал от `Textractor.exe` /
+`TextractorCLI.exe` даже при заданной цели-игре и даже когда фокус не на игре.
+Цель защиты (`hook_clipboard_process`) можно оставить пустой или указать
+`Textractor.exe`.
 
 Проверка без игры: в `data/gadget.log` не должно быть
 «TextractorCLI.exe не найден» / «не задан процесс игры»; после attach появятся
@@ -456,11 +449,10 @@ python -m unittest discover -s tests -v
 источники, Ren'Py-мод и сокет, буфер, авто-OCR, оверлей поверх текста,
 интеграция с `main.py`, лаунчер и вынесенные модули `launcher_*`). В v1.7.0
 добавлены тесты `kind`/`engine`/`meta`, выборов и интерполяции Ren'Py,
-`local_server`, TextractorSource (протокол и fake-CLI), доверия clipboard к
-LunaTranslator/Textractor, пропуска OCR на статичном кадре. Тесты не трогают
+`local_server`, TextractorSource (протокол и fake-CLI), доверия clipboard к Textractor, пропуска OCR на статичном кадре. Тесты не трогают
 реальную игру, буфер обмена, экран и боевой журнал.
 
-Живые проверки v1.7.0–v1.7.0:
+Живые проверки v1.7.0:
 - Ren'Py 8.5.2 (синтетический проект на рантайме AQUA): получены `hello` и обе
   реплики с именами говорящих;
 - Ren'Py 7.3.5 (синтетический проект на рантайме Milk outside a Bag of Milk):
@@ -481,12 +473,14 @@ LunaTranslator/Textractor, пропуска OCR на статичном кадр
   `choice`); заголовки-подписи меню и отключённые пункты не переводятся.
   Обычные `Character`-реплики и `say` поддержаны; нестандартные UI-плагины,
   рисующие текст мимо `display_say`/`display_menu`, могут не перехватываться.
-- TextractorCLI-источник и доверие буферу LunaTranslator/Textractor проверены
-  тестами на документированном протоколе и fake-CLI; **живого прогона с
-  настоящими TextractorCLI и Steins;Gate ещё не было**. TextractorCLI не входит
-  в архив (сторонний GPL-проект); сборки Textractor могут отличаться форматом
-  строк — при проблеме пришли строки из журнала/консоли. LunaTranslator проще:
-  включи вывод оригинала в буфер и чекбокс буфера в гаджете.
+- TextractorCLI-источник и доверие буферу Textractor проверены тестами на
+  документированном протоколе и fake-CLI; **живого прогона с настоящими
+  TextractorCLI и Steins;Gate ещё не было**. TextractorCLI не входит в архив
+  (сторонний GPL-проект); сборки Textractor могут отличаться форматом строк —
+  при проблеме пришли строки из журнала/консоли. Для нативных игр без
+  TextractorCLI используй авто-OCR области.
+- Интеграция с внешними хук-переводчиками через буфер, кроме Textractor,
+  перенесена в 1.8.0; в 1.7.0 остаются авто-OCR и TextractorCLI.
 - Плагин RPG Maker MV/MZ, HTTP-endpoint для XUnity.AutoTranslator и Frida-хук
   в эту итерацию не входят: подготовлена общая база (`TextEvent.kind/engine/meta`
   и `local_server.py`), сами адаптеры — следующий шаг.

@@ -126,7 +126,7 @@ def configured_screen_process(settings):
     """Явная игра для авто-OCR, если Ren'Py-хук не установлен.
 
     Приоритет: ``hook_screen_process`` → ``hook_textractor_process`` →
-    ``hook_clipboard_process`` (если это не LunaTranslator/Textractor).
+    ``hook_clipboard_process`` (если это не Textractor).
     Пустая строка — exe неизвестен, runtime будет ориентироваться на
     активное (переднее) окно и пропускать лаунчер/браузер/рабочий стол.
     """
