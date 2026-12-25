@@ -908,6 +908,7 @@ class Win32PrototypeTests(unittest.TestCase):
             "GetClassNameW": (
                 [wt.HWND, wt.LPWSTR, ctypes.c_int], ctypes.c_int,
             ),
+            "GetForegroundWindow": ([], wt.HWND),
         }
 
     @unittest.skipUnless(
@@ -1174,7 +1175,7 @@ class FakeTkRoot:
 
 
 class SelectRegionFakeTkTests(ResultFileTestBase):
-    def _run(self, script, virtual=(-1920, 0, 3840, 1080)):
+    def _run(self, script, virtual=(-1920, 0, 3840, 1080), target=None):
         root = FakeTkRoot(script)
         fake_tk = types.ModuleType("tkinter")
         fake_tk.Tk = lambda *args, **kwargs: root
@@ -1187,6 +1188,7 @@ class SelectRegionFakeTkTests(ResultFileTestBase):
         path = self.tmp / "result.json"
         with mock.patch.object(rs, "_enable_dpi_awareness"), \
                 mock.patch.object(rs, "virtual_screen_rect", return_value=virtual), \
+                mock.patch.object(rs, "detect_game_target", return_value=target), \
                 mock.patch.object(rs, "_stderr"), \
                 mock.patch.object(rs, "_stdout"), \
                 mock.patch.dict(sys.modules, {"tkinter": fake_tk}):
@@ -1221,6 +1223,21 @@ class SelectRegionFakeTkTests(ResultFileTestBase):
         ):
             self.assertIn(sequence, root.handlers)
         self.assertIn(rs.HINT_TEXT, root.canvas.hint_texts)
+
+    def test_selection_writes_target_exe_and_title(self):
+        script = [
+            ("<ButtonPress-1>", 100, 50),
+            ("<B1-Motion>", 500, 200),
+            ("<ButtonRelease-1>", 900, 290),
+        ]
+        target = {"exe": "Game.exe", "title": "STEINS;GATE"}
+        code, root, path = self._run(script, target=target)
+        self.assertEqual(code, 0)
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        self.assertEqual(payload["target_exe"], "Game.exe")
+        self.assertEqual(payload["target_title"], "STEINS;GATE")
+        # parse_result по-прежнему отдаёт только регион (совместимость).
+        self.assertEqual(parse_result(path), {"region": [-1820, 50, 800, 240]})
 
     def test_escape_cancels_and_writes_cancelled(self):
         code, root, path = self._run([("<Escape>", 0, 0)])

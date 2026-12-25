@@ -597,6 +597,14 @@ def _capture_loop(ocr, translate, analyze_character, clear_memory):
     last_hash = None
     paused = False
     interval = 0.35
+    if user32 is not None:
+        try:
+            # Уже лежащая в буфере картинка (старый скриншот/копия из чата) не
+            # должна переводиться при старте: снимок появится только после
+            # смены номера последовательности.
+            last_seq = user32.GetClipboardSequenceNumber()
+        except Exception:
+            last_seq = None
 
     while not _stop_event.is_set():
         try:
@@ -612,6 +620,13 @@ def _capture_loop(ocr, translate, analyze_character, clear_memory):
                     else:
                         _overlay.show_status("▶ Продолжаю", "ok", duration=3)
                 log.info("Пауза: %s", "вкл" if paused else "выкл")
+                if user32 is not None:
+                    try:
+                        # Картинка, скопированная на паузе, не должна
+                        # обрабатываться после возврата.
+                        last_seq = user32.GetClipboardSequenceNumber()
+                    except Exception:
+                        pass
 
             if _clear_request.is_set():
                 _clear_request.clear()
@@ -716,8 +731,12 @@ def _hook_capture_loop(ocr, translate, analyze_character, clear_memory, settings
         )
     if ocr_active:
         log.info(
-            "Авто-OCR: выделяй только область с диалогом внутри окна игры; "
-            "лаунчер, панель задач и карточка перевода маскируются."
+            "Авто-OCR: область ограничивается окном игры (%s); лаунчер, "
+            "рабочий стол, браузер и чужие окна пропускаются. Для не-Ren'Py "
+            "игры выбери область при окне игры на переднем плане или укажи "
+            "hook_screen_process.",
+            ", ".join(getattr(runtime, "screen_targets", []) or [])
+            if runtime is not None else "",
         )
     if _overlay is not None:
         if _is_elevated():
@@ -752,6 +771,13 @@ def _hook_capture_loop(ocr, translate, analyze_character, clear_memory, settings
     last_seq = None
     last_hash = None
     paused = False
+    if user32 is not None:
+        try:
+            # Не OCR-им старый скриншот, лежащий в буфере к моменту запуска
+            # (например, копию из чата/DSH): ждём смены последовательности.
+            last_seq = user32.GetClipboardSequenceNumber()
+        except Exception:
+            last_seq = None
     hook_started = time.monotonic()
     saw_clipboard = False
     clipboard_hint_shown = False
@@ -772,6 +798,11 @@ def _hook_capture_loop(ocr, translate, analyze_character, clear_memory, settings
                         else:
                             _overlay.show_status("▶ Продолжаю", "ok", duration=3)
                     log.info("Пауза: %s", "вкл" if paused else "выкл")
+                    if user32 is not None:
+                        try:
+                            last_seq = user32.GetClipboardSequenceNumber()
+                        except Exception:
+                            pass
 
                 if _clear_request.is_set():
                     _clear_request.clear()

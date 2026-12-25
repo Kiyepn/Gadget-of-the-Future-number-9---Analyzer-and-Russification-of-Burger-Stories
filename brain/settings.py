@@ -58,6 +58,9 @@ DEFAULT_SETTINGS = {
     "hook_textractor_hook": "",               # H-код или маска (HW-4*14); пусто — любой
     "hook_screen_enabled": False,             # авто-OCR выбранной области экрана
     "hook_screen_region": None,               # [x, y, w, h] в физических пикселях
+    # exe игры для авто-OCR, если Ren'Py-хук не установлен (например, Game.exe
+    # у Steins;Gate). Пусто — цель определяется по активному окну.
+    "hook_screen_process": "",
     "hook_screen_interval": 0.7,              # как часто снимать область, секунды
     "hook_merge_delay": 0.15,                 # задержка склейки/стабилизации готового текста
     "hook_screen_stable_seconds": 0.7,        # OCR: сколько текст должен не меняться
@@ -160,6 +163,7 @@ def _sanitize(settings):
         process = process[:120]
     data["hook_clipboard_process"] = process
     for key, limit in (
+        ("hook_screen_process", 120),
         ("hook_textractor_path", 500),
         ("hook_textractor_process", 120),
         ("hook_textractor_hook", 120),

@@ -352,7 +352,7 @@ class RuntimeMaskWiringTests(unittest.TestCase):
         class FakeScreen:
             source = SOURCE_SCREEN
 
-            def __init__(self, region, ocr, interval=0.7, mask_provider=None):
+            def __init__(self, region, ocr, interval=0.7, mask_provider=None, **kwargs):
                 seen["region"] = region
                 seen["mask_provider"] = mask_provider
 
@@ -362,6 +362,7 @@ class RuntimeMaskWiringTests(unittest.TestCase):
                 "hook_screen_enabled": True,
                 "hook_screen_region": [1, 2, 300, 100],
                 "hook_renpy_enabled": False,
+                "hook_screen_process": "Game.exe",
             },
             ocr=object(),
             load_state=lambda: None,
@@ -380,7 +381,7 @@ class RuntimeMaskWiringTests(unittest.TestCase):
         class FakeScreen:
             source = SOURCE_SCREEN
 
-            def __init__(self, region, ocr, interval=0.7, mask_provider=None):
+            def __init__(self, region, ocr, interval=0.7, mask_provider=None, **kwargs):
                 seen["mask_provider"] = mask_provider
 
         overlay = lambda: (10, 20, 30, 40)  # noqa: E731
@@ -390,6 +391,7 @@ class RuntimeMaskWiringTests(unittest.TestCase):
                 "hook_screen_enabled": True,
                 "hook_screen_region": [1, 2, 300, 100],
                 "hook_renpy_enabled": False,
+                "hook_screen_process": "Game.exe",
             },
             ocr=object(),
             load_state=lambda: None,
@@ -409,7 +411,7 @@ class RuntimeMaskWiringTests(unittest.TestCase):
         class FakeScreen:
             source = SOURCE_SCREEN
 
-            def __init__(self, region, ocr, interval=0.7):
+            def __init__(self, region, ocr, interval=0.7, **kwargs):
                 seen["region"] = region
 
         runtime = build_hook_manager(
@@ -417,6 +419,7 @@ class RuntimeMaskWiringTests(unittest.TestCase):
                 "hook_screen_enabled": True,
                 "hook_screen_region": [1, 2, 300, 100],
                 "hook_renpy_enabled": False,
+                "hook_screen_process": "Game.exe",
             },
             ocr=object(),
             load_state=lambda: None,

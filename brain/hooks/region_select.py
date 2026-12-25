@@ -37,6 +37,7 @@ import json
 import math
 import os
 import sys
+import time
 
 from .screen import REGION_MIN_SIZE, normalize_region
 
@@ -264,6 +265,37 @@ def _write_error(result_path, message):
     return payload
 
 
+def detect_game_target(attempts=6, delay=0.05):
+    """Ждёт появления игры в активном окне и возвращает её exe/title.
+
+    Вызывается ДО создания полноэкранного окна выбора: лаунчер на это время
+    скрыт, поэтому активным становится окно игры. Если игра так и не стала
+    активной (на переднем плане DSH/браузер/рабочий стол) — ``None``.
+    """
+    try:
+        from .screen import foreground_game_info
+    except Exception:
+        return None
+    try:
+        count = max(1, int(attempts))
+    except (TypeError, ValueError):
+        count = 1
+    try:
+        pause = max(0.0, float(delay))
+    except (TypeError, ValueError):
+        pause = 0.0
+    for index in range(count):
+        try:
+            info = foreground_game_info()
+        except Exception:
+            info = None
+        if info and info.get("exe"):
+            return info
+        if index + 1 < count and pause:
+            time.sleep(pause)
+    return None
+
+
 # ============ интерактивное окно выбора ============
 
 
@@ -290,6 +322,11 @@ def select_region(result_path=None):
     except Exception as exc:
         _write_error(result_path, f"не удалось определить границы экрана: {exc}")
         return 1
+
+    # Пока лаунчер скрыт, активным обычно становится окно игры. Запоминаем его
+    # exe, чтобы авто-OCR потом ограничивался этой игрой и не читал лаунчер,
+    # DSH/браузер или рабочий стол.
+    target_info = detect_game_target()
 
     try:
         import tkinter as tk
@@ -453,7 +490,13 @@ def select_region(result_path=None):
                 # Слишком маленькая область: не пишем мусор, ждём новую протяжку.
                 update_hint(SMALL_HINT_TEXT)
                 return
-            finish({"region": list(region)}, 0)
+            payload = {"region": list(region)}
+            if target_info and target_info.get("exe"):
+                payload["target_exe"] = str(target_info["exe"])
+                title = str(target_info.get("title") or "").strip()
+                if title:
+                    payload["target_title"] = title[:120]
+            finish(payload, 0)
 
         def on_cancel(event=None):
             finish({"cancelled": True}, 1)

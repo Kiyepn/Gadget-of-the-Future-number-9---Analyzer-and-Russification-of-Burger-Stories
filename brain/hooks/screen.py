@@ -208,6 +208,7 @@ def _configure_user32(user32):
         "GetWindowTextLengthW": ([wt.HWND], ctypes.c_int),
         "GetWindowTextW": ([wt.HWND, wt.LPWSTR, ctypes.c_int], ctypes.c_int),
         "GetClassNameW": ([wt.HWND, wt.LPWSTR, ctypes.c_int], ctypes.c_int),
+        "GetForegroundWindow": ([], wt.HWND),
         # EnumWindows получает указатель на callback: на 64-битной Windows его
         # тип тоже должен быть явным.
         "EnumWindows": ([enum_proc, wt.LPARAM], wt.BOOL),
@@ -586,6 +587,158 @@ def game_window_visible(region, exe_names, finder=None):
         return True
 
 
+def clip_region_to_rect(region, rect):
+    """Пересечение области с прямоугольником окна (или None, если слишком мало)."""
+    normalized = normalize_region(region)
+    if normalized is None or not rect:
+        return None
+    return _intersect_region(normalized, rect)
+
+
+#: Процессы, которые НЕ считаются игрой, когда авто-OCR без известного exe
+#: определяет цель по активному окну. Это оболочка/система, браузеры,
+#: мессенджеры и программы-хукеры: если активно такое окно, кадр пропускается,
+#: а не переводится рабочий стол/чат/лаунчер.
+FOREGROUND_NON_GAME_EXES = frozenset({
+    "gadgetofthefuture", "python", "pythonw",
+    "explorer", "deepseek harness", "deepseek-harness",
+    "waterfox", "firefox", "chrome", "msedge", "brave", "opera", "yandex",
+    "vivaldi", "discord", "discordptb", "discordcanary", "telegram",
+    "telegramdesktop", "ayugram", "whatsapp", "viber", "signal", "element",
+    "slack", "teams", "ms-teams", "zoom", "obs64", "obs32", "spotify",
+    "steam", "steamwebhelper",
+    "lunatranslator", "lunatranslator_admin", "lunatranslator_debug",
+    "textractor", "textractorcli",
+    "systemsettings", "applicationframehost", "searchhost",
+    "startmenuexperiencehost", "shellexperiencehost", "textinputhost",
+    "cmd", "powershell", "pwsh", "windowsterminal", "taskmgr", "code", "devenv",
+    "notepad", "notepad++", "explorer",
+    "powertoys", "powertoys.quickaccess", "microsoft.cmdpal.ui",
+    "nvidia overlay", "nvidia geforce overlay", "nvidia share",
+    "xboxgamebar", "gamebar", "xboxapp", "overwolf", "wallpaperengine",
+    "rtss", "msiafterburner",
+})
+
+_FOREGROUND_NON_GAME_CLASSES = frozenset({
+    "Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd",
+})
+
+
+def foreground_game_info(exclude_exes=None, user32=None, kernel32=None):
+    """Информация об активном окне, если это похоже на игру; иначе ``None``.
+
+    Возвращает ``{"exe": "Game.exe", "exe_key": "game", "title": "...",
+    "hwnd": ..., "rect": (x, y, w, h)}``. Используется при выборе области
+    (запоминаем exe игры, чтобы авто-OCR не читал лаунчер/браузер/рабочий стол)
+    и как вспомогательная эвристика.
+
+    Активное окно лаунчера/оверлея, системы, рабочего стола, браузера,
+    мессенджера или LunaTranslator/Textractor → ``None``.
+    ``user32``/``kernel32`` можно подменить в тестах.
+    """
+    if sys.platform != "win32" and user32 is None:
+        return None
+    try:
+        import ctypes
+        import ctypes.wintypes as wt
+
+        u = user32 if user32 is not None else ctypes.windll.user32
+        k = kernel32 if kernel32 is not None else ctypes.windll.kernel32
+        _configure_user32(u)
+        _configure_kernel32(k)
+
+        hwnd = int(u.GetForegroundWindow() or 0)
+        if not hwnd:
+            return None
+        if not u.IsWindowVisible(hwnd) or u.IsIconic(hwnd):
+            return None
+        title = ""
+        try:
+            length = int(u.GetWindowTextLengthW(hwnd))
+            if length > 0:
+                title_buf = ctypes.create_unicode_buffer(length + 1)
+                u.GetWindowTextW(hwnd, title_buf, length + 1)
+                title = title_buf.value
+                low_title = title.strip().lower()
+                if launcher_window_title(title) or (
+                    "гаджет будущего" in low_title
+                    or "gadget of the future" in low_title
+                ):
+                    return None
+        except Exception:
+            pass
+
+        try:
+            class_buf = ctypes.create_unicode_buffer(128)
+            u.GetClassNameW(hwnd, class_buf, 128)
+            if class_buf.value in _FOREGROUND_NON_GAME_CLASSES:
+                return None
+        except Exception:
+            pass
+
+        pid = wt.DWORD()
+        u.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        exe = ""
+        raw_exe = ""
+        handle = None
+        try:
+            handle = k.OpenProcess(
+                _PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid.value)
+            )
+            if handle:
+                size = wt.DWORD(1024)
+                buf = ctypes.create_unicode_buffer(1024)
+                if k.QueryFullProcessImageNameW(
+                    handle, 0, buf, ctypes.byref(size)
+                ):
+                    raw_exe = buf.value
+                    exe = _norm_exe_name(raw_exe)
+        finally:
+            if handle:
+                try:
+                    k.CloseHandle(handle)
+                except Exception:
+                    pass
+        if not exe:
+            return None
+        excluded = set(FOREGROUND_NON_GAME_EXES)
+        excluded.add(_norm_exe_name(sys.executable))
+        try:
+            excluded.update(
+                _norm_exe_name(name) for name in (exclude_exes or []) if name
+            )
+        except Exception:
+            pass
+        if exe in excluded:
+            return None
+
+        rect = wt.RECT()
+        if not u.GetWindowRect(hwnd, ctypes.byref(rect)):
+            return None
+        width = int(rect.right - rect.left)
+        height = int(rect.bottom - rect.top)
+        if width < REGION_MIN_SIZE or height < REGION_MIN_SIZE:
+            return None
+        exe_name = os.path.basename(str(raw_exe).replace("/", "\\"))
+        return {
+            "exe": exe_name,
+            "exe_key": exe,
+            "title": title,
+            "hwnd": hwnd,
+            "rect": (int(rect.left), int(rect.top), width, height),
+        }
+    except Exception:
+        return None
+
+
+def foreground_game_rect(exclude_exes=None, user32=None, kernel32=None):
+    """Прямоугольник активного окна, если это игра; иначе ``None``."""
+    info = foreground_game_info(
+        exclude_exes=exclude_exes, user32=user32, kernel32=kernel32
+    )
+    return info["rect"] if info else None
+
+
 def grab_region(region, all_screens=True):
     """Снимает область экрана и возвращает ``PIL.Image``.
 
@@ -789,9 +942,10 @@ class ScreenRegionSource(TextSource):
             if not visible:
                 self._warn_rate_limited(
                     "hidden",
-                    "OCR области: окно игры перекрыто другим окном — кадр "
-                    "пропущен (подними игру на передний план): %s",
-                    "окно не на переднем плане",
+                    "OCR области: активное окно — не игра (лаунчер/браузер/"
+                    "рабочий стол) или окно игры перекрыто — кадр пропущен; "
+                    "подними игру на передний план.",
+                    None,
                     now,
                 )
                 return []
@@ -932,4 +1086,7 @@ class ScreenRegionSource(TextSource):
             if 0.0 <= elapsed < ERROR_LOG_INTERVAL:
                 return
         self._error_logged_at[key] = now
-        self._log.warning(message, _error_text(exc))
+        if exc is None:
+            self._log.warning(message)
+        else:
+            self._log.warning(message, _error_text(exc))

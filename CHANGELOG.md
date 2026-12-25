@@ -49,7 +49,46 @@ TextractorCLI или буфер LunaTranslator; Ren'Py-хук понимает �
 - **«Я» в лоре.** `format_characters_for_prompt` исключает рассказчика «Я»
   (регистр не важен), даже если он сохранён в `characters.json`; если кроме
   него никого нет — блок лора пуст.
-- **Тесты:** добавлен `test_review_fixes_170.py` (38) — `916 → 1085` (+169).
+- **Тесты:** добавлен `test_review_fixes_170.py` (38) — `916 → 1110` (+194).
+
+### Исправлено: авто-OCR — только окно игры (v1.7.0)
+Симптом из живого лога 25.12.2026 (16:50–16:51): авто-OCR области
+`[14, 793, 1914, 323]` читал иконки рабочего стола (`AQUA LAUNCH`,
+`STEINS;GATE`, `Gadget...`), текст DSH/браузера и `release-notes`, а новелла
+не переводилась. Причина: без Ren'Py-хука и без известного exe игры
+авто-OCR снимал **всю** выбранную область, поэтому в кадр попадали лаунчер,
+рабочий стол и чужие окна; цели `hook_screen_process` не было.
+
+- **Игра для авто-OCR теперь обязательна.** `hook_screen_process` (новый ключ,
+  по умолчанию `""`) — exe игры для не-Ren'Py игр; также используются
+  `hook_textractor_process` и не-helper `hook_clipboard_process` (LunaTranslator/
+  Textractor целью не считаются). Приоритет: Ren'Py-хук → `hook_screen_process`
+  → `hook_textractor_process` → clipboard-target.
+- **Выбор области запоминает игру.** Пока лаунчер скрыт, `detect_game_target()`
+  (через `foreground_game_info`) определяет активное окно-игру; результат
+  `region_select` дополняется `target_exe`/`target_title`; лаунчер сохраняет
+  `hook_screen_process` и пишет цель в статус и журнал.
+- **Авто-OCR ограничивается окном игры.** `find_game_window_rects` /
+  `clip_region_to_game` обрезают область окном `Game.exe`; если окно не найдено, свёрнуто
+  или перекрыто — `visibility_check` возвращает False, кадр пропускается с
+  предупреждением. При отсутствии известной игры источник не создаётся:
+  в лог/ошибки идёт подсказка (Ren'Py-хук, `hook_screen_process`, выбрать
+  область заново при игре на переднем плане). Случайное активное окно
+  (AyuGram, DSH, браузер, рабочий стол) больше не угадывается и не читается.
+- **Защита от регрессий:** в лог добавлена цель (`Авто-OCR: область
+  ограничивается окном игры (Game.exe)`); устаревшие настройки без цели
+  получают явную ошибку, а не тихий перевод рабочего стола; в
+  `dist\...\settings.json` пользователя добавлен `"hook_screen_process":
+  "Game.exe"` (регион сохранён).
+- **Старый скриншот в буфере больше не переводится при старте.** В
+  `_hook_capture_loop` и `_capture_loop` номер последовательности буфера
+  инициализируется текущим значением до первого опроса (и обновляется при
+  паузе/продолжении): картинка, лежавшая в буфере до запуска (например,
+  скопированный из DSH скриншот), игнорируется; обрабатываются только новые
+  снимки (Win+Shift+S/копирование после запуска).
+- **Тесты:** +25 (`test_screen_foreground.py` — 14, runtime — 5, settings — 1,
+  launcher — 1, selector — 1, `test_hook_integration.py` — 3 на старый
+  скриншот в буфере); всего **1110**.
 
 ### Добавлено
 - **`kind`, `engine`, `meta` у `TextEvent`** (`brain/hooks/base.py`):
@@ -98,9 +137,9 @@ TextractorCLI или буфер LunaTranslator; Ren'Py-хук понимает �
   (средняя попиксельная разница > 1.5). Если кадр не изменился, WinOCR не
   вызывается; смена области, `reset()`/пауза и ошибка OCR очищают отпечаток.
   На не-PIL grabber (тесты) поведение прежнее.
-- **Тесты:** 916 → **1085** (+169): `test_hook_kinds.py` (19),
+- **Тесты:** 916 → **1110** (+194): `test_hook_kinds.py` (19),
   `test_local_server.py` (23), `test_hook_textractor.py` (50),
-  `test_review_fixes_170.py` (38),
+  `test_review_fixes_170.py` (38), `test_screen_foreground.py` (14),
   расширения `test_hook_renpy.py`, `test_hook_clipboard.py`,
   `test_hook_runtime.py`, `test_hook_screen.py`.
 
@@ -218,7 +257,7 @@ TextractorCLI или буфер LunaTranslator; Ren'Py-хук понимает �
   выглядит как `Имя: реплика`, в логе — `[Hook:renpy] Текст: ...`.
 - **`--select-region <json>`** в `main.py` (нужен лаунчеру и замороженному exe;
   добавлен в делегируемые флаги `gui_launcher.py`).
-- **Тесты:** 353 → 1085. Новые наборы: `test_hook_cleaning.py`,
+- **Тесты:** 353 → 1110. Новые наборы: `test_hook_cleaning.py`,
   `test_hook_manager.py`, `test_hook_runtime.py`, `test_hook_clipboard.py`,
   `test_hook_screen.py`, `test_hook_renpy.py`, `test_hook_overlay_mask.py`,
   `test_hook_integration.py`, `test_launcher_modules.py`, `test_packaging.py`,

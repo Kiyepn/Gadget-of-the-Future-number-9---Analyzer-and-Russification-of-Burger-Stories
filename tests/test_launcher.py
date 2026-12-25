@@ -1400,6 +1400,23 @@ class RegionSelectionTests(unittest.TestCase):
         self.assertTrue(stub.screen_hook_var.get())
         self.assertEqual(stub.screen_region_label.text, "800×240 в (100, 700)")
         self.assertEqual(stub.clear_region_btn.state, "normal")
+
+    def test_region_selection_saves_game_target_exe(self):
+        """Окно игры, над которым выбирали область, становится целью OCR."""
+        self._write({
+            "region": [100, 700, 800, 240],
+            "target_exe": "Game.exe",
+            "target_title": "STEINS;GATE",
+        })
+        stub = CaptureStub({"capture_mode": "hook"})
+        stub._on_region_selected(self.result_path, 0)
+
+        self.assertEqual(stub.settings["hook_screen_process"], "Game.exe")
+        self.assertEqual(
+            self.saver.saved[-1]["hook_screen_process"], "Game.exe"
+        )
+        self.assertTrue(stub.settings["hook_screen_enabled"])
+        self.assertIn("Game.exe", status_of(stub)[0])
         self.assertEqual(stub.select_region_btn.state, "normal")
         self.assertFalse(stub._region_selecting)
         text, kind = status_of(stub)

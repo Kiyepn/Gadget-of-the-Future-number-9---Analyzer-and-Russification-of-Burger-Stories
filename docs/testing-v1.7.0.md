@@ -6,7 +6,7 @@
 python -m unittest discover -s tests -v
 ```
 
-Ожидаемый результат: **1085 тестов, OK** (было 353 в v1.6.1). Полный прогон не
+Ожидаемый результат: **1110 тестов, OK** (было 353 в v1.6.1). Полный прогон не
 пишет в боевой журнал, не трогает реальный буфер обмена, экран и игры.
 
 | Набор | Что проверяет |
@@ -84,8 +84,8 @@ python -m unittest discover -s tests -v
 
 ### Сборка v1.7.0 и замороженный exe
 - `build.bat` → `BUILD_EXIT=0`: `dist\GadgetOfTheFuture\GadgetOfTheFuture.exe`,
-  `dist\GadgetOfTheFuture-v1.7.0.zip` (23.62 МБ), `.sha256`
-  `8526f56836c0f1e4be7774f5ad7c8da113d3bd3f8f416c3cddd819ec976f489b`.
+  `dist\GadgetOfTheFuture-v1.7.0.zip` (23.63 МБ), `.sha256`
+  `0c91857f934f7e4d361bcab9a267894507fc60f169bca343e9e7aea1c6417a29`.
   `winrt` на месте, `torch`/`easyocr` отсутствуют.
 - В ZIP нет `settings.json`, `memory.json`, `characters.json`, `glossary.json`,
   `gadget.log`, `renpy_hook.json` — внутри одна папка `GadgetOfTheFuture/`:
@@ -170,7 +170,7 @@ python -m unittest discover -s tests -v
   области), `test_region_position_matches_selected_area_and_persists`
   (совпадение окна с областью, автоподбор шрифта, отсутствие автоскрытия),
   fallback без области, живое переключение `update_config`, настройки и UI
-  лаунчера. Полный прогон — **1085 тестов, OK**.
+  лаунчера. Полный прогон — **1110 тестов, OK**.
 - Ручной/живой прогон (debug-скрипт):
   - DPI-неосведомлённый процесс, область `[100, 200, 800, 300]` →
     окно `640x240+80+160` (Tk-координаты), `auto_hide_ms=0`, шрифт 24 px,
@@ -215,7 +215,7 @@ python -m unittest discover -s tests -v
 - короткие реплики (`Yes.`/`No.`) сравниваются только точно.
 
 Тесты: `SameUtteranceKeyTests` (4), `PipelineTests` (+5), `ScreenRegionSource`
-(+2); полный прогон — **1085 тестов, OK**. Живой прогон: те же варианты, что в
+(+2); полный прогон — **1110 тестов, OK**. Живой прогон: те же варианты, что в
 журнале, через `ScreenRegionSource` + `CleaningPipeline` дают один перевод;
 новая строка переводится сразу. В журнале больше нет серии одинаковых
 `[Hook] [авто-OCR области]` на одну реплику.
@@ -241,7 +241,7 @@ python -m unittest discover -s tests -v
   короткая реплика получает одинаковый ключ и дедуплицируется точно;
 - тесты: `test_short_ocr_tail_noise_is_one_line`, тесты
   `SameUtteranceKeyTests`, `test_ocr_short_line_tail_letter_is_not_emitted` (+4);
-полный прогон — **1085 тестов, OK**.
+полный прогон — **1110 тестов, OK**.
 - Замороженный exe, точный сценарий из журнала: `"Um, sure. I guess so." O` →
   `C` → `O` — один `[Hook:screen]`, один `Перевод:`; после смены на
   `Sure, take as many as you want.` — второй перевод. В журнале переведённый
@@ -265,7 +265,7 @@ ZIP (в архив не попадают). Состояние хука AQUA во
 Тест `test_region_font_size_follows_user_setting_live`: 14 → 30 → 40 → 18 px,
 `debug_hwnd_info()["font_size"]` совпадает с настройкой; существующий тест
 геометрии теперь ждёт ровно заданный 14 px (а не авторазмер). Полный прогон —
-**1085 тестов, OK**.
+**1110 тестов, OK**.
 - Живой прогон на текущей области пользователя `[619, 970, 1258, 469]`:
   `overlay_font_size` 18 → 30 → 40 дал `font_size` 18 / 30 / 40; окно осталось
   `1258x469+619+970`; скриншот при 40 px — перевод занимает область, `EN:`
@@ -285,10 +285,10 @@ LanguageBarrier-плагина/разбора `script.mpk`.
 UI уточнён: кнопка «Установить Ren'Py-хук…», подсказка в карточке
 `HOOK_SCOPE_HINT`, ошибка при выборе не-Ren'Py папки упоминает Steins;Gate и
 авто-OCR. Тест `test_hook_scope_hint_explains_renpy_only_and_auto_ocr`;
-полный прогон — **1085 тестов, OK**.
+полный прогон — **1110 тестов, OK**.
 
 ### Исправления после код-ревью (25.12.2026)
-Полный прогон после всех изменений: **1085 тестов, OK** (44.9 с; было 813).
+Полный прогон после всех изменений: **1110 тестов, OK** (46.6 с; было 813).
 Добавлено 103 теста.
 
 1. **Оффлайн-пауза DuckDuckGo.** `OfflinePauseTests` (11 тестов):
@@ -330,8 +330,8 @@ UI уточнён: кнопка «Установить Ren'Py-хук…», по�
    `requirements-easyocr.txt` с `numpy`; `test_packaging.py` — 5 тестов, OK.
    `build.bat` → `BUILD_EXIT=0`, в финальном сообщении
    `dist\GadgetOfTheFuture\data\ (пустая)`, `.gitkeep` в ZIP нет.
-   ZIP: 1153 записи, `testzip() == None`, 24 765 149 байт (23.62 МБ), SHA256
-   `8526f56836c0f1e4be7774f5ad7c8da113d3bd3f8f416c3cddd819ec976f489b`.
+   ZIP: 1153 записи, `testzip() == None`, 24 773 634 байт (23.63 МБ), SHA256
+   `0c91857f934f7e4d361bcab9a267894507fc60f169bca343e9e7aea1c6417a29`.
 
 ## Ручной чек-лист перед публикацией
 
@@ -419,8 +419,8 @@ UI уточнён: кнопка «Установить Ren'Py-хук…», по�
 python -m unittest discover -s tests -v
 ```
 
-Ожидаемый результат: **1085 тестов, OK** (было 1047; +38).
-Последний полный прогон: `Ran 1085 tests in 44.892s — OK`.
+Ожидаемый результат: **1110 тестов, OK** (было 1085; +25).
+Последний полный прогон: `Ran 1110 tests in 46.602s — OK`.
 
 | Набор | Тестов | Что проверяет |
 | --- | ---: | --- |
@@ -525,9 +525,9 @@ python -m unittest tests.test_hook_kinds tests.test_hook_runtime tests.test_hook
 
 - `build.bat` → `BUILD_EXIT=0`.
 - `dist\GadgetOfTheFuture\GadgetOfTheFuture.exe` (v1.7.0, Lightweight).
-- `dist\GadgetOfTheFuture-v1.7.0.zip` — **24 765 149 байт (23.62 МБ)**, 1153
+- `dist\GadgetOfTheFuture-v1.7.0.zip` — **24 773 634 байт (23.63 МБ)**, 1153
   записи, `testzip() == None`, одна папка `GadgetOfTheFuture/`, пустая `data/`.
-- SHA-256: `8526f56836c0f1e4be7774f5ad7c8da113d3bd3f8f416c3cddd819ec976f489b`
+- SHA-256: `0c91857f934f7e4d361bcab9a267894507fc60f169bca343e9e7aea1c6417a29`
   (совпадает с `.sha256`).
 - В `build\GadgetOfTheFuture\Analysis-00.toc` есть `brain.hooks.local_server`,
   `brain.hooks.textractor`; новых missing-module предупреждений нет.
@@ -561,8 +561,10 @@ python -m unittest tests.test_hook_kinds tests.test_hook_runtime tests.test_hook
 
 ## Исправления после повторного код-ревью (v1.7.0)
 
-Полный прогон после всех изменений: **1085 тестов, OK** (44.892 с; было 1047;
-+38 — `tests/test_review_fixes_170.py`). Целевые прогоны:
+Полный прогон после всех изменений: **1110 тестов, OK** (46.602 с; было 1085;
++25 — `test_screen_foreground.py` (14), runtime (5), launcher/selector/settings
+(по 1), `test_hook_integration.py` (3 — старый скриншот в буфере)).
+Целевые прогоны:
 
 - `tests.test_hook_cleaning tests.test_providers tests.test_hook_integration
   tests.test_hook_kinds tests.test_packaging` → 195 OK (до добавления новых
@@ -609,9 +611,9 @@ python -m unittest tests.test_hook_kinds tests.test_hook_runtime tests.test_hook
     packaging/доках нет нумерации 1.8; README ссылается на ZIP v1.7.0.
 
 Сборка после исправлений: `build.bat` → `BUILD_EXIT=0`; ZIP
-`dist\GadgetOfTheFuture-v1.7.0.zip` — 24 765 149 байт (23.62 МБ), 1153 записи,
+`dist\GadgetOfTheFuture-v1.7.0.zip` — 24 773 634 байт (23.63 МБ), 1153 записи,
 `testzip() == None`, SHA-256
-`8526f56836c0f1e4be7774f5ad7c8da113d3bd3f8f416c3cddd819ec976f489b`;
+`0c91857f934f7e4d361bcab9a267894507fc60f169bca343e9e7aea1c6417a29`;
 в `Analysis-00.toc` есть `brain.text_utils` и `brain.translation_result` (а также
 `local_server`/`textractor`). Устаревший архив с нумерацией 1.8 удалён.
 
@@ -619,3 +621,61 @@ python -m unittest tests.test_hook_kinds tests.test_hook_runtime tests.test_hook
 лаунчера после пересборки: заголовок «Гаджет Будущего — лаунчер v1.7.0»,
 закрытие штатное, exit 0, stderr пуст. Смоук переводчика выполнялся до этих
 правок; после пересборки проверены ZIP/TOC и версия.
+
+---
+
+## Авто-OCR: цель — окно игры (исправление после живого лога)
+
+Разбор лога 25.12.2026 16:50–16:51: область `[14, 793, 1914, 323]`, Ren'Py-хук
+не установлен, `hook_screen_process` не задан. `ScreenRegionSource` получал
+пустой список exe игры и снимал всю полосу: OCR прочитал иконки рабочего стола
+(`AQUA LAUNCH`, `STEINS;GATE`, `Gadget...`), текст DSH/браузера и
+`release-notes`; новелла не переводилась.
+
+Исправление и проверка:
+
+1. `hook_screen_process` — новый ключ (по умолчанию `""`), санитайз ≤120
+   символов; используется также `hook_textractor_process` и не-helper
+   `hook_clipboard_process`; LunaTranslator/Textractor целью не считаются.
+2. `region_select.detect_game_target()` до создания окна выбора опрашивает
+   `foreground_game_info()` (лаунчер скрыт); `target_exe`/`target_title`
+   пишутся в JSON; `parse_result` по-прежнему возвращает только регион.
+3. Лаунчер при выборе области сохраняет `hook_screen_process` и пишет
+   «Игра для авто-OCR: Game.exe» в статус/журнал.
+4. Runtime: без известной игры источник не создаётся, ошибка содержит
+   «не задана игра» и `hook_screen_process`; с целью — `region_provider`
+   обрезает область окном игры, `visibility_check` требует наличия окна игры
+   (раньше при отсутствии окна возвращал True — OCR читал рабочий стол).
+5. `foreground_game_info`/`foreground_game_rect`: активное окно-игра
+   определяется по exe; лаунчер/оверлей, DSH, браузеры, мессенджеры
+   (включая AyuGram), explorer, панель задач, PowerToys/CmdPal, LunaTranslator,
+   Textractor и т.п. отвергаются; `GetForegroundWindow` добавлен в прототипы.
+6. Пользовательские настройки `dist\...\data\settings.json`: добавлено
+   `"hook_screen_process": "Game.exe"` (регион сохранён).
+7. Старый скриншот в буфере (например, копия из DSH) больше не OCR-ится при
+   старте: `_hook_capture_loop` и `_capture_loop` берут текущий
+   `GetClipboardSequenceNumber()` до первого опроса и обновляют его на
+   паузе/продолжении; новые снимки после запуска обрабатываются как раньше.
+
+Тесты (1110, OK): `tests/test_screen_foreground.py` — 14 (определение
+foreground-игры, отказы для лаунчера/DSH/браузеров/AyuGram/системы, `clip_region_to_rect`,
+`detect_game_target`, пропуск кадра без grab/OCR); `tests/test_hook_runtime.py`
+— 28 (без игры — ошибка и нет источника; `hook_screen_process`/Textractor
+клипают область; helper не цель; известная игра без окна → visibility False);
+`tests/test_launcher.py` — сохранение `target_exe`; `tests/test_hook_screen.py`
+— запись `target_exe`/`target_title` в JSON выбора; `tests/test_hook_kinds.py`
+— санитайз `hook_screen_process`; `tests/test_hook_integration.py` +3 — старый
+скриншот в буфере игнорируется, новый после запуска обрабатывается,
+`_capture_loop` тоже не OCR-ит старый снимок.
+
+Сборка после исправления: `build.bat` → `BUILD_EXIT=0`;
+`dist\GadgetOfTheFuture-v1.7.0.zip` — 24 773 634 байт (23.63 МБ), 1153 записи,
+`testzip() == None`, SHA-256
+`0c91857f934f7e4d361bcab9a267894507fc60f169bca343e9e7aea1c6417a29`.
+`packaging/README-USER.txt` в ZIP содержит новые инструкции про цель
+авто-OCR. Живой смоук после пересборки (игра закрыта, цель `Game.exe`, старый
+скриншот DSH лежал в буфере): в `gadget.log` нет `OCR:`/`Перевод:`, есть
+предупреждение «активное окно — не игра ... кадр пропущен; подними игру на
+передний план». Живой повторный тест на самой Steins;Gate не выполнялся (игра
+была закрыта): логика проверена тестами; для пользователя цель `Game.exe` уже
+прописана в dist-настройках.

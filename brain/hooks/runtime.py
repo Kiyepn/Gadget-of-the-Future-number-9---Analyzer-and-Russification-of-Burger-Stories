@@ -38,6 +38,7 @@ class HookRuntime:
     manager: HookManager
     source_labels: list = field(default_factory=list)
     errors: list = field(default_factory=list)
+    screen_targets: list = field(default_factory=list)
 
     def start(self):
         """Запускает источники; ошибки старта добавляет в ``errors``."""
@@ -121,6 +122,33 @@ def resolve_textractor_exe(configured=""):
     return ""
 
 
+def configured_screen_process(settings):
+    """Явная игра для авто-OCR, если Ren'Py-хук не установлен.
+
+    Приоритет: ``hook_screen_process`` → ``hook_textractor_process`` →
+    ``hook_clipboard_process`` (если это не LunaTranslator/Textractor).
+    Пустая строка — exe неизвестен, runtime будет ориентироваться на
+    активное (переднее) окно и пропускать лаунчер/браузер/рабочий стол.
+    """
+    settings = settings or {}
+    for key in ("hook_screen_process", "hook_textractor_process"):
+        value = str(settings.get(key) or "").strip().strip('"').strip("'")
+        if value:
+            return value
+    value = str(settings.get("hook_clipboard_process") or "").strip()
+    if not value:
+        return ""
+    try:
+        from .clipboard import CAPTURE_HELPER_PROCESSES, process_key
+
+        helper_keys = {process_key(name) for name in CAPTURE_HELPER_PROCESSES}
+        if process_key(value) in helper_keys:
+            return ""
+    except Exception:
+        pass
+    return value
+
+
 def build_hook_manager(
     settings,
     ocr=None,
@@ -142,6 +170,7 @@ def build_hook_manager(
     errors = []
     sources = []
     labels = []
+    screen_targets = []
 
     state = _load_renpy_state(load_state)
     installations = _installations(state)
@@ -178,11 +207,17 @@ def build_hook_manager(
             str(item.get("exe_name") or "")
             for item in installations if isinstance(item, dict)
         ] if installations else []
+        exes = [exe for exe in exes if exe]
+        if not exes:
+            configured = configured_screen_process(settings)
+            if configured:
+                exes = [configured]
         clip_region_to_game = None
         game_window_visible = None
-        if region is not None and installations:
-            # Если Ren'Py-игра запущена, ограничиваем область её окном: так в
-            # OCR не попадут рабочий стол/панель задач/чужие окна, даже если
+        if region is not None and exes:
+            # Если игра известна (Ren'Py-хук, hook_screen_process, Textractor/
+            # clipboard-target), ограничиваем область её окном: так в OCR не
+            # попадут рабочий стол/панель задач/чужие окна, даже если
             # пользователь выделил полосу шире игры.
             try:
                 from .screen import clip_region_to_game, game_window_visible
@@ -220,12 +255,24 @@ def build_hook_manager(
                         region = clipped
                 else:
                     log.debug(
-                        "Авто-OCR: видимое окно игры не найдено — область "
-                        "используется как выбрана."
+                        "Авто-OCR: окно игры не найдено — OCR подождёт его "
+                        "появления на переднем плане."
                     )
         if region is None:
             if not any("авто-OCR области" in err for err in errors):
                 errors.append("авто-OCR области: область экрана не выбрана")
+        elif not exes:
+            # Без известной игры авто-OCR не должен угадывать активное окно:
+            # иначе он читает лаунчер, DSH/браузер или рабочий стол. Цель
+            # задаётся Ren'Py-хуком, hook_screen_process (в т.ч. автоматически
+            # при выборе области над игрой) или Textractor/clipboard-target.
+            message = (
+                "авто-OCR области: не задана игра — установи Ren'Py-хук, укажи "
+                "hook_screen_process (например, Game.exe) или выбери область "
+                "заново при открытой игре на переднем плане"
+            )
+            errors.append(message)
+            log.warning(message)
         elif ocr is None:
             errors.append("авто-OCR области: OCR недоступен")
         else:
@@ -261,6 +308,13 @@ def build_hook_manager(
                     and exes
                     and clip_region_to_game is not None
                 ):
+                    rects_finder = window_rects_finder
+                    if rects_finder is None:
+                        try:
+                            from .screen import find_game_window_rects as rects_finder
+                        except Exception:
+                            rects_finder = lambda _exes: []
+
                     def region_provider(_base=selected_region, _exes=exes):
                         # На каждом кадре: если окно игры найдено — ограничиваем
                         # область им (вне окна — None, кадр пропускается); если
@@ -276,15 +330,23 @@ def build_hook_manager(
                     kwargs["region_provider"] = region_provider
                     if game_window_visible is not None:
                         def visibility_check(_base=selected_region, _exes=exes):
-                            # Пока окно игры перекрыто чужим окном (лаунчер,
-                            # браузер, рабочий стол), OCR пропускает кадры.
+                            # Пока окно игры не найдено или перекрыто чужим
+                            # окном (лаунчер, браузер, рабочий стол), OCR
+                            # пропускает кадры; иначе при выключенной игре он
+                            # читал бы рабочий стол.
+                            try:
+                                if not rects_finder(_exes):
+                                    return False
+                            except Exception:
+                                return False
                             return game_window_visible(
-                                _base, _exes, finder=window_rects_finder
+                                _base, _exes, finder=rects_finder
                             )
                         kwargs["visibility_check"] = visibility_check
                 source = screen_cls(region, ocr, **kwargs)
                 sources.append(source)
                 labels.append(SOURCE_LABELS["screen"])
+                screen_targets = list(exes)
             except Exception as exc:
                 log.exception("Не удалось создать источник «авто-OCR области»")
                 errors.append(f"авто-OCR области: {exc}")
@@ -358,4 +420,7 @@ def build_hook_manager(
     manager = HookManager(
         sources, pipeline=pipeline, clock=clock, logger=logger
     )
-    return HookRuntime(manager=manager, source_labels=labels, errors=errors)
+    return HookRuntime(
+        manager=manager, source_labels=labels, errors=errors,
+        screen_targets=screen_targets,
+    )

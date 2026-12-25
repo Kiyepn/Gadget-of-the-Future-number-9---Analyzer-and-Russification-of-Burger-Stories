@@ -5,10 +5,12 @@ import os
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from brain.hooks import runtime as runtime_mod  # noqa: E402
+from brain.hooks import screen as screen_mod  # noqa: E402
 from brain.hooks.base import SOURCE_CLIPBOARD, SOURCE_RENPY, SOURCE_SCREEN  # noqa: E402
 
 
@@ -283,6 +285,95 @@ class RuntimeBuildTests(unittest.TestCase):
         runtime = self._build(settings, ocr=None)
         self.assertEqual(runtime.manager.sources, [])
         self.assertTrue(any("OCR" in err for err in runtime.errors))
+
+    def test_screen_without_known_game_reports_error(self):
+        """Без Ren'Py-хука/настройки exe авто-OCR не читает чужие окна."""
+        settings = {
+            "hook_screen_enabled": True,
+            "hook_screen_region": [100, 800, 1000, 300],
+        }
+        runtime = self._build(settings, state=None)
+        self.assertEqual(runtime.manager.sources, [])
+        self.assertTrue(
+            any(
+                "не задана игра" in err and "hook_screen_process" in err
+                for err in runtime.errors
+            ),
+            runtime.errors,
+        )
+        self.assertEqual(runtime.screen_targets, [])
+
+    def test_configured_screen_process_clips_without_renpy(self):
+        """hook_screen_process задаёт игру, даже если Ren'Py-хук не установлен."""
+        settings = {
+            "hook_screen_enabled": True,
+            "hook_screen_region": [100, 800, 1000, 300],
+            "hook_screen_process": "Game.exe",
+        }
+        finder_calls = []
+
+        def finder(exes):
+            finder_calls.append(list(exes))
+            return [(0, 0, 1920, 1000)]
+
+        with mock.patch.object(screen_mod, "game_window_visible", return_value=True):
+            runtime = self._build(
+                settings, state=None, window_rects_finder=finder,
+            )
+        screen = runtime.manager.sources[0]
+        self.assertEqual(runtime.screen_targets, ["Game.exe"])
+        self.assertEqual(screen.region_provider(), (100, 800, 1000, 200))
+        self.assertTrue(screen.visibility_check())
+        self.assertTrue(finder_calls)
+        self.assertTrue(all(call == ["Game.exe"] for call in finder_calls))
+
+    def test_textractor_process_is_used_as_screen_target(self):
+        settings = {
+            "hook_screen_enabled": True,
+            "hook_screen_region": [100, 800, 1000, 300],
+            "hook_textractor_process": "Game.exe",
+        }
+        runtime = self._build(
+            settings, state=None,
+            window_rects_finder=lambda exes: [(0, 0, 1920, 1000)],
+        )
+        screen = runtime.manager.sources[0]
+        self.assertEqual(screen.region_provider(), (100, 800, 1000, 200))
+
+    def test_clipboard_helper_target_is_not_a_game_exe(self):
+        """LunaTranslator.exe в clipboard-target — не игра и не цель OCR."""
+        settings = {
+            "hook_screen_enabled": True,
+            "hook_screen_region": [100, 800, 1000, 300],
+            "hook_clipboard_process": "LunaTranslator.exe",
+        }
+        runtime = self._build(settings, state=None)
+        self.assertEqual(runtime.manager.sources, [])
+        self.assertTrue(
+            any("не задана игра" in err for err in runtime.errors)
+        )
+
+    def test_known_game_without_window_skips_ocr(self):
+        """Ren'Py-хук установлен, но игра не запущена: не читаем рабочий стол."""
+        state = {
+            "token": "secret",
+            "port": 5000,
+            "installations": [{"exe_name": "AQUA.exe"}],
+        }
+        settings = {
+            "hook_screen_enabled": True,
+            "hook_screen_region": [100, 800, 1000, 300],
+            "hook_renpy_enabled": False,
+        }
+        runtime = self._build(
+            settings, state=state, window_rects_finder=lambda exes: []
+        )
+        screen = runtime.manager.sources[0]
+        self.assertEqual(screen.region_provider(), (100, 800, 1000, 300))
+        self.assertFalse(
+            screen.visibility_check(),
+            "без окна игры visibility_check обязан вернуть False",
+        )
 
     def test_renpy_state_without_installations_is_silently_skipped(self):
         runtime = self._build(

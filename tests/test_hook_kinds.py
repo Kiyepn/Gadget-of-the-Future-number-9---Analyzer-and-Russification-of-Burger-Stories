@@ -367,6 +367,27 @@ class TextractorSettingsTests(unittest.TestCase):
         self.assertEqual(bad["hook_textractor_hook"], "")
         self.assertEqual(_sanitize({"hook_textractor_pid": -5})["hook_textractor_pid"], 0)
 
+    def test_screen_process_setting_is_sanitized(self):
+        from brain.settings import DEFAULT_SETTINGS, _sanitize
+
+        self.assertEqual(DEFAULT_SETTINGS["hook_screen_process"], "")
+        self.assertEqual(
+            _sanitize({"hook_screen_process": ' "Game.exe" '})[
+                "hook_screen_process"
+            ],
+            "Game.exe",
+        )
+        self.assertEqual(
+            _sanitize({"hook_screen_process": 123})["hook_screen_process"], ""
+        )
+        self.assertEqual(
+            _sanitize({"hook_screen_process": None})["hook_screen_process"], ""
+        )
+        self.assertEqual(
+            len(_sanitize({"hook_screen_process": "x" * 300})["hook_screen_process"]),
+            120,
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

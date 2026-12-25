@@ -226,6 +226,99 @@ class HookLoopTests(unittest.TestCase):
         ):
             self.assertIsNone(main_module._run_hook_sources({}, None))
 
+    def _run_clipboard_image(self, sequences):
+        """Один прогон hook-цикла с подменёнными часами/буфером."""
+        from PIL import Image
+
+        seen = {"grab": 0, "process": 0}
+        image = Image.new("RGB", (2, 2), "white")
+
+        class FakeUser32:
+            def __init__(self):
+                self.values = list(sequences)
+                self.index = 0
+
+            def GetClipboardSequenceNumber(self):
+                value = self.values[min(self.index, len(self.values) - 1)]
+                self.index += 1
+                return value
+
+        class StopManager(FakeManager):
+            def __init__(self, stop_after):
+                super().__init__()
+                self.polls = 0
+                self.stop_after = stop_after
+
+            def poll(self, timeout=0.0):
+                self.polls += 1
+                if self.polls >= self.stop_after:
+                    main_module._stop_event.set()
+                return None
+
+        def fake_grab():
+            seen["grab"] += 1
+            return image
+
+        def fake_process(*args, **kwargs):
+            seen["process"] += 1
+            return True
+
+        runtime = FakeRuntime(StopManager(3), labels=(), errors=())
+        with mock.patch.object(
+            main_module, "_run_hook_sources", return_value=runtime
+        ), mock.patch.object(main_module, "_sync_overlay_settings"), \
+                mock.patch.object(main_module, "_is_elevated", return_value=False), \
+                mock.patch.object(main_module, "_is_windows", return_value=True), \
+                mock.patch.object(
+                    main_module.ctypes.windll, "user32", FakeUser32()
+                ), \
+                mock.patch.object(
+                    main_module.ImageGrab, "grabclipboard", side_effect=fake_grab
+                ), mock.patch.object(
+                    main_module, "_process_image_capture",
+                    side_effect=fake_process,
+                ):
+            main_module._hook_capture_loop(
+                object(), lambda text, speaker=None: "x",
+                lambda _t: None, lambda: None, {},
+            )
+        return seen
+
+    def test_stale_clipboard_image_is_ignored_on_start(self):
+        """Скриншот, лежавший в буфере до запуска, не переводится."""
+        seen = self._run_clipboard_image([100, 100, 100, 100])
+        self.assertEqual(seen["grab"], 0)
+        self.assertEqual(seen["process"], 0)
+
+    def test_new_clipboard_image_after_start_is_processed(self):
+        """Новая картинка (Win+Shift+S/копия) после запуска — обрабатывается."""
+        seen = self._run_clipboard_image([100, 100, 101, 101])
+        self.assertEqual(seen["grab"], 1)
+        self.assertEqual(seen["process"], 1)
+
+    def test_capture_loop_ignores_stale_clipboard_image_on_start(self):
+        class FakeUser32:
+            def GetClipboardSequenceNumber(self):
+                return 100
+
+        with mock.patch.object(
+            main_module, "_sync_overlay_settings"
+        ), mock.patch.object(main_module, "_is_windows", return_value=True), \
+                mock.patch.object(
+                    main_module.ctypes.windll, "user32", FakeUser32()
+                ), \
+                mock.patch.object(
+                    main_module.ImageGrab, "grabclipboard"
+                ) as grab, \
+                mock.patch.object(
+                    main_module.time, "sleep",
+                    side_effect=lambda _s: main_module._stop_event.set(),
+                ):
+            main_module._capture_loop(
+                object(), lambda *a, **k: "x", lambda _t: None, lambda: None
+            )
+        grab.assert_not_called()
+
 
 class RunTranslatorDispatchTests(unittest.TestCase):
     """_run_translator должен выбирать hook-цикл или классический Win+Shift+S."""

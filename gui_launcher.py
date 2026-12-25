@@ -1810,11 +1810,31 @@ class TranslatorLauncher(ctk.CTk):
 
             region = _region_values(payload.get("region")) if payload else None
             if region is not None:
+                target_exe = ""
+                if payload:
+                    raw_target = str(payload.get("target_exe") or "").strip()
+                    if raw_target:
+                        candidate = os.path.basename(
+                            raw_target.replace("/", "\\")
+                        ).strip().strip('"').strip("'")
+                        if (
+                            candidate
+                            and len(candidate) <= 120
+                            and "\\" not in candidate
+                            and "/" not in candidate
+                        ):
+                            target_exe = candidate
                 self._persist_overlay()
-                saved = self._store_settings({
+                updates = {
                     "hook_screen_region": [int(value) for value in region],
                     "hook_screen_enabled": True,
-                })
+                }
+                if target_exe:
+                    # Окно игры, над которым выбирали область (лаунчер на это
+                    # время скрыт). Авто-OCR будет ограничиваться им и не
+                    # станет читать лаунчер/DSH/рабочий стол.
+                    updates["hook_screen_process"] = target_exe
+                saved = self._store_settings(updates)
                 if saved:
                     var = _self_attr(self, "screen_hook_var", None)
                     if var is not None:
@@ -1823,6 +1843,8 @@ class TranslatorLauncher(ctk.CTk):
                         except Exception:
                             pass
                     text = f"Область сохранена: {format_region(region)}."
+                    if target_exe:
+                        text += f" Игра для авто-OCR: {target_exe}."
                     text += (
                         " Хочешь перевод поверх текста игры? Выбери "
                         "«Оформление» → «Позиция» → «Поверх текста игры»."
@@ -1841,6 +1863,11 @@ class TranslatorLauncher(ctk.CTk):
                         self, "info", "Область авто-OCR сохранена: %s",
                         format_region(region),
                     )
+                    if target_exe:
+                        _log_to(
+                            self, "info", "Цель авто-OCR (окно игры): %s",
+                            target_exe,
+                        )
                     self._update_position_hint()
                 return
 
